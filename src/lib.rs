@@ -5,7 +5,8 @@
 //! rigs share one world:
 //!
 //! * a **rod** for hoses and cables ([`World::add_rod`]): stretch, bending and twist;
-//! * a **cloth** for thin sheets ([`World::add_cloth`]): stretch, bending and air;
+//! * a **cloth** for thin sheets ([`World::add_cloth`]): warp and weft threads, each solved from edge
+//!   to edge, with shear between them, air, and contact with parts and with its own layers;
 //! * a **lattice** for rubber ([`World::add_rubber`]): the mesh sits in a cage of small
 //!   tetrahedra. For chunky parts: a wall thinner than a cell comes out too stiff;
 //! * a **chain** for long parts of any shape, thin folded walls included ([`World::add_chain`]):
@@ -19,6 +20,7 @@
 //! rates, not to give stresses.
 #![forbid(unsafe_code)]
 mod chain;
+pub mod cloth;
 pub mod fine;
 pub mod math;
 pub mod mesh;
@@ -28,6 +30,7 @@ pub use math::{v3, Quat, V3};
 pub use mesh::Mesh;
 pub use shape::Solid;
 pub use chain::Chain;
+pub use cloth::{Batten, Cloth, Fabric};
 pub use solve::{Grip, Rigid, Rod, Skin, Tether, World};
 
 /// Rubber: Young's modulus (Pa), Poisson's ratio, density (kg/m³).
@@ -36,6 +39,3 @@ pub struct Rubber { pub young: f32, pub poisson: f32, pub density: f32 }
 /// Hose or cable: bending stiffness EI and twist stiffness GJ (N·m²), mass a metre, radius (m).
 #[derive(Clone, Copy, Debug)]
 pub struct Hose { pub bend: f32, pub twist: f32, pub mass_per_m: f32, pub radius: f32 }
-/// Cloth: mass a m², stretch and bend spring rates (N/m).
-#[derive(Clone, Copy, Debug)]
-pub struct Cloth { pub mass_per_m2: f32, pub stretch: f32, pub bend: f32 }

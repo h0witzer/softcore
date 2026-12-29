@@ -17,7 +17,7 @@ pub struct Solid {
     pub reach: f32,
 }
 /// The nearest point of a triangle and what it lies on: 0 the face, 1 to 3 an edge, 4 to 6 a corner.
-fn nearest(p: V3, t: &[V3; 3]) -> (V3, usize) {
+pub(crate) fn nearest(p: V3, t: &[V3; 3]) -> (V3, usize) {
     let [a, b, c] = *t;
     let (ab, ac, ap) = (b - a, c - a, p - a);
     let (d1, d2) = (ab.dot(ap), ac.dot(ap));
@@ -108,6 +108,8 @@ impl Solid {
                 }
             }
             edge = next.keys().copied().collect();
+            // in order, or two triangles as near as each other would be chosen by chance
+            edge.sort_unstable();
             for (c, b) in next { near[c].push(b); }
         }
         for some in &near {

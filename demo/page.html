@@ -33,6 +33,7 @@ dt{color:var(--soft)}dd{margin:0;font-weight:600;font-variant-numeric:tabular-nu
 <div id="hint">Drag a soft part to pull it. Drag the background to turn the view, scroll to zoom.</div>
 <script>
 const WASM="@@WASM@@";
+const FABRICS=["Silk","Cotton","Wool","Canvas"];
 const scenes=[
  {name:"Hose",about:"The hose is modeled straight. Its ends travel to their fittings, then the arm moves.",eye:[-0.95,0.42,1.55],at:[0.02,-0.05,0.28],
   sliders:[["Hose length",480,900,10,620," mm",0,1],["Stiffness",0.3,4,0.1,1,"×",0,1],["Twist at the end",-720,720,15,0,"°"],["Arm speed",0,3,0.1,1,"×"]],
@@ -40,15 +41,18 @@ const scenes=[
  {name:"Gripper",about:"Two ribbed rubber fingers close on a loose part and take its shape. Only friction holds it.",eye:[-1.75,0.16,0.44],at:[0,0,0.085],
   sliders:[["Squeeze",0,16,0.5,9," mm"],["Part",0,2,1,2,"",v=>["Ball","Block","Vase"][v],1],["Friction",0,1.2,0.05,0.8,""],["Rubber stiffness",0.2,2,0.1,0.8," MPa",0,1]],
   stats:s=>[["Squeeze force",s(0).toFixed(1)+" N"],["Part lifted",Math.max(0,s(1)).toFixed(0)+" mm"]]},
- {name:"Flapping wings",about:"The wings are cut flat from cloth. Only the front spars are driven; the air does the rest.",eye:[-2.5,0.38,1.45],at:[0,0,0.3],
-  sliders:[["Beats a second",0,5,0.1,2,""],["Headwind",0,10,0.5,3," m/s"],["Stroke",0,60,1,35,"°"]],
-  stats:s=>[["Push forward",(s(0)*1000).toFixed(0)+" mN"],["Lift",(s(1)*1000).toFixed(0)+" mN"]]},
+ {name:"Wings",about:"Flat canvas sewn to straight ash battens. Only the two hubs are driven; wood, canvas and air do the rest.",eye:[-2.45,0.42,1.75],at:[-0.05,0,0.33],
+  sliders:[["Beats a second",0,3,0.1,1.2,""],["Headwind",0,10,0.5,3," m/s"],["Stroke",0,60,1,32,"°"],["Fabric",0,3,1,3,"",v=>FABRICS[v],1]],
+  stats:s=>[["Push forward",(s(0)*1000).toFixed(0)+" mN"],["Lift",(s(1)*1000).toFixed(0)+" mN"],["Points of fabric",s(2).toFixed(0)]]},
  {name:"Boot",about:"A folded rubber boot over a ball joint. It is modeled straight; its stiffness is read from its shape once, then it runs live.",eye:[-1.75,0.22,0.36],at:[0,0,0.072],
   sliders:[["Swing",0,60,1,45,"°"],["Speed",0,3,0.1,1,"×"],["Twist",-40,40,1,0,"°"],["Show",0,1,1,0,"",v=>v>0.5?"Cut open":"Whole",1]],
   stats:s=>[["Bent now",s(0).toFixed(0)+"°"],["Rings run live",s(1).toFixed(0)]]},
  {name:"Springs",about:"A lamp arm on two steel springs. They are modeled relaxed, then hooked over their pins. Pull one and let go.",eye:[-1.32,0.2,0.8],at:[0.075,0,0.148],
   sliders:[["Swing",0,38,1,30,"°"],["Speed",0,3,0.1,1,"×"]],
-  stats:s=>[["Stretched",s(0).toFixed(0)+" mm"],["Slices run live",s(1).toFixed(0)+" each"]]}];
+  stats:s=>[["Stretched",s(0).toFixed(0)+" mm"],["Slices run live",s(1).toFixed(0)+" each"]]},
+ {name:"Drape",about:"A flat square of fabric, let go. Pull it, crumple it, drop it again.",eye:[-0.95,0.42,1.15],at:[0,0,0.115],hung:{eye:[-0.95,0.16,1.75],at:[-0.12,0,0.33]},
+  sliders:[["Fabric",0,3,1,1,"",v=>FABRICS[v],1],["Falls on",0,3,1,0,"",v=>["Ball","Round table","Block","Hung by two corners"][v],1],["Wind",0,8,0.5,0," m/s"]],
+  stats:s=>[["Points of fabric",s(0).toFixed(0)],["Fastest point",s(1).toFixed(0)+" mm/s"]]}];
 const $=i=>document.getElementById(i),cv=$("c"),gl=cv.getContext("webgl2",{alpha:false,antialias:true,stencil:true,preserveDrawingBuffer:true});
 let k,mem,now=0,vals=scenes.map(s=>s.sliders.map(q=>q[4])),view,paused=false,held=null,cost=0,n=0;
 const sub=(a,b)=>a.map((v,i)=>v-b[i]),add=(a,b,s=1)=>a.map((v,i)=>v+b[i]*s),dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],unit=a=>{const l=Math.hypot(...a);return a.map(v=>v/l)};
@@ -58,34 +62,75 @@ function camera(){const [yaw,pitch,dist]=view.eye,c=Math.cos(pitch),back=[Math.c
  const wide=innerWidth>640,f=1/Math.tan(0.32),as=cv.width/cv.height,near=0.02,far=20;
  const P=new Float32Array([f/Math.max(as,1)*Math.max(1,1)*(as<1?1:1),0,0,0,0,f*(as<1?as:1),0,0,wide?0.0:0,0,(far+near)/(near-far),-1,0,0,2*far*near/(near-far),0]);
  if(wide)P[8]=288/innerWidth*0.5*1.0;
- return {eye,right,up,back,M:mul(P,V)}}
+ return {eye,right,up,back,P,M:mul(P,V)}}
 const sh=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw gl.getShaderInfoLog(o);return o};
-const prog=(v,f)=>{const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,"#version 300 es\n"+v));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,"#version 300 es\nprecision highp float;"+f));["p","nn","col"].forEach((a,i)=>gl.bindAttribLocation(p,i,a));gl.linkProgram(p);return p};
-const body=prog(`in vec3 p;in vec3 nn;in vec3 col;uniform mat4 M;out vec3 n,c,w;void main(){n=nn;c=col;w=p;gl_Position=M*vec4(p,1.);}`,
-`in vec3 n,c,w;uniform vec3 eye;out vec4 o;void main(){vec3 v=normalize(eye-w),m=normalize(n);if(dot(m,v)<0.)m=-m;vec3 l=normalize(vec3(-.45,-.6,1.1));float d=max(dot(m,l),0.),sky=.5+.5*m.z,s=pow(max(dot(m,normalize(l+v)),0.),38.);vec3 q=c*(.34+.30*sky+.62*d)+.16*s;o=vec4(pow(q,vec3(.92)),1.);}`);
-const flat=prog(`in vec3 p;uniform mat4 M;void main(){float t=max(p.z,0.);gl_Position=M*vec4(p.x+t*.41,p.y+t*.55,.0004,1.);}`,`out vec4 o;void main(){o=vec4(.10,.13,.16,.20);}`);
-const floor_=prog(`in vec3 p;uniform mat4 M;out vec2 w;void main(){w=p.xy;gl_Position=M*vec4(p,1.);}`,`in vec2 w;out vec4 o;void main(){vec2 g=abs(fract(w*10.-.5)-.5)/fwidth(w*10.);float l=1.-min(min(g.x,g.y),1.);float f=smoothstep(1.3,.2,length(w));o=vec4(.42,.48,.53,l*.45*f);}`);
-const B=[0,1,2,3,4].map(()=>gl.createBuffer());
-function start(i){now=i;const s=scenes[i],v=vals[i];k.start(i,v[0],v[1],v[2],v[3]||0);if(!view||view.i!==i)view={i,eye:[...s.eye],at:[...s.at]};n=k.count(1);
+const prog=(v,f)=>{const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,"#version 300 es\n"+v));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,"#version 300 es\nprecision highp float;"+f));["p","nn","col","weave"].forEach((a,i)=>gl.bindAttribLocation(p,i,a));gl.linkProgram(p);return p};
+// the sun's view of the scene, for its shadows
+const SUN=unit([-.45,-.6,1.1]),SIDE=unit(cross([0,0,1],SUN)),TOP=cross(SUN,SIDE);
+const shade=`uniform highp sampler2DShadow sun;uniform highp sampler2D dark;uniform mat4 S;
+float lit(vec3 w,float slope){vec3 q=(S*vec4(w,1.)).xyz*.5+.5;if(any(lessThan(q,vec3(0.)))||any(greaterThan(q,vec3(1.))))return 1.;float z=q.z-.0007-.0022*slope,s=0.;for(int i=-2;i<=2;i++)for(int j=-2;j<=2;j++)s+=texture(sun,vec3(q.xy+vec2(i,j)*1.3/2048.,z));return s/25.;}
+float open(){ivec2 p=ivec2(gl_FragCoord.xy),m=textureSize(dark,0)-1;float s=0.,n=0.,d=texelFetch(dark,min(p,m),0).g;for(int i=-2;i<2;i++)for(int j=-2;j<2;j++){vec2 t=texelFetch(dark,clamp(p+ivec2(i,j),ivec2(0),m),0).rg;float k=step(abs(t.g-d),.02*d);s+=t.r*k;n+=k;}return s/max(n,1.);}`;
+const body=prog(`in vec3 p;in vec3 nn;in vec3 col;in vec3 weave;uniform mat4 M;out vec3 n,c,w,f;void main(){n=nn;c=col;w=p;f=weave;gl_Position=M*vec4(p,1.);}`,
+`in vec3 n,c,w,f;uniform vec3 eye,l;out vec4 o;${shade}
+float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5);}
+float noise(vec2 p){vec2 i=floor(p),t=fract(p);t=t*t*(3.-2.*t);return mix(mix(hash(i),hash(i+vec2(1,0)),t.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),t.x),t.y);}
+void main(){vec3 v=normalize(eye-w),m=normalize(n);float back=1.;if(dot(m,v)<0.){m=-m;back=-1.;}float d=dot(m,l),sky=.5+.5*m.z,a=open(),k=lit(w,1.-abs(d));vec3 q=c;
+ if(f.z<.5){float s=pow(max(dot(m,normalize(l+v)),0.),38.);q=q*((.34+.30*sky)*a+.62*max(d,0.)*k)+.16*s*k;}
+ else{// yarns run unevenly, more so in canvas; close by, the weave itself shows
+  float rough=f.z>3.5?1.:f.z>2.5?.7:f.z>1.5?.4:.15,yarn=f.z>3.5?1100.:f.z>2.5?800.:2200.;vec2 t=f.xy*yarn;float near=1.-smoothstep(.25,.7,max(fwidth(t.x),fwidth(t.y)));
+  float slub=(noise(vec2(f.x*60.,f.y*900.))+noise(vec2(f.x*900.,f.y*60.))-1.)*.075*rough;
+  vec2 g=abs(fract(t)-.5);float knot=mod(floor(t.x)+floor(t.y),2.)<.5?g.y:g.x;q*=1.+slub+near*(.10-.5*knot);
+  float face=max(d,0.)*k,through=max(-d,0.)*mix(k,1.,.0),thin=f.z>3.5?.24:f.z>2.5?.06:f.z>1.5?.34:.30;
+  float soft=pow(1.-max(dot(m,v),0.),3.);
+  q=q*((.27+.25*sky)*a+.58*(face*.94+.06*k)+thin*through*vec3(1.05,1.,.9));
+  if(f.z<1.5){vec3 h=normalize(l+v);vec2 e=vec2(length(dFdx(f.xy)),length(dFdy(f.xy)));q+=mix(c,vec3(1.),.35)*(.38*pow(max(dot(m,h),0.),18.)*k+.12*soft*a);}
+  else q+=c*soft*.16*a;}
+ o=vec4(pow(q,vec3(.92)),1.);}`);
+const depth=prog(`in vec3 p;uniform mat4 M;void main(){gl_Position=M*vec4(p,1.);}`,`void main(){}`);
+// how closed in each pixel is by what stands before it
+const closed=prog(`const vec2 c[3]=vec2[3](vec2(-1,-1),vec2(3,-1),vec2(-1,3));void main(){gl_Position=vec4(c[gl_VertexID],0.,1.);}`,
+`uniform highp sampler2D z;uniform vec4 P;uniform vec2 off;out vec2 o;float far(ivec2 p){float d=texelFetch(z,p,0).r*2.-1.;return P.w/(d+P.z);}
+void main(){ivec2 p=ivec2(gl_FragCoord.xy),m=textureSize(z,0);float d=far(p);if(d>19.){o=vec2(1.,d);return;}
+ vec2 s=vec2(m);vec3 at=vec3(((gl_FragCoord.xy/s*2.-1.)+off)*d/P.xy,-d);vec3 n=normalize(cross(dFdx(at),dFdy(at)));
+ int k=(p.x&3)*4+(p.y&3);float turn=float((k*7)&15)/16.*6.2832,sum=0.;float R=.045;
+ for(int i=0;i<14;i++){float t=(float(i)+.5+float((k*5)&15)/16.)/14.5,b=turn+float(i)*2.39996;vec2 r=vec2(cos(b),sin(b))*R*t/d*P.xy*.5*s;r*=min(1.,180./max(length(r),1.));ivec2 q=clamp(p+ivec2(r),ivec2(0),m-1);float e=far(q);
+  vec3 w=vec3(((vec2(q)+.5)/s*2.-1.+off)*e/P.xy,-e)-at;float l=length(w);sum+=max(dot(w,n)/max(l,1e-5)-.12,0.)*smoothstep(1.,.3,l/R);}
+ o=vec2(clamp(1.-sum/14.*2.6,.12,1.),d);}`);
+const floor_=prog(`in vec3 p;uniform mat4 M;out vec3 w;void main(){w=p;gl_Position=M*vec4(p,1.);}`,`in vec3 w;out vec4 o;${shade}void main(){vec2 g=abs(fract(w.xy*10.-.5)-.5)/fwidth(w.xy*10.);float l=1.-min(min(g.x,g.y),1.),f=smoothstep(1.3,.2,length(w.xy)),a=l*.40*f,d=(1.-lit(w,.3))*.30+(1.-open())*.35;o=vec4(mix(vec3(.42,.48,.53),vec3(.10,.13,.16),d/max(a+d,1e-4)),min(a+d,1.));}`);
+const B=[0,1,2,3,4,5].map(()=>gl.createBuffer());
+const T=[0,1,2].map(()=>gl.createTexture()),F=[0,1,2].map(()=>gl.createFramebuffer()),V=gl.createVertexArray();let size="";gl.getExtension("EXT_color_buffer_float");
+const pic=(i,a,b,c,w,h)=>{gl.bindTexture(gl.TEXTURE_2D,T[i]);gl.texImage2D(gl.TEXTURE_2D,0,a,w,h,0,b,c,null);for(const [k,v] of [[gl.TEXTURE_MIN_FILTER,i?gl.NEAREST:gl.LINEAR],[gl.TEXTURE_MAG_FILTER,i?gl.NEAREST:gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,k,v);if(!i)gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_COMPARE_MODE,gl.COMPARE_REF_TO_TEXTURE);gl.bindFramebuffer(gl.FRAMEBUFFER,F[i]);gl.framebufferTexture2D(gl.FRAMEBUFFER,i<2?gl.DEPTH_ATTACHMENT:gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,T[i],0);if(i<2){gl.drawBuffers([gl.NONE]);gl.readBuffer(gl.NONE)}gl.bindFramebuffer(gl.FRAMEBUFFER,null)};
+pic(0,gl.DEPTH_COMPONENT24,gl.DEPTH_COMPONENT,gl.UNSIGNED_INT,2048,2048);
+function start(i){now=i;const s=scenes[i],v=vals[i];k.start(i,v[0],v[1],v[2],v[3]||0);const look=s.hung&&v[1]>2.5?s.hung:s;if(!view||view.look!==look)view={look,eye:[...look.eye],at:[...look.at]};n=k.count(1);
  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,B[3]);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(mem.buffer,k.data(3),n),gl.STATIC_DRAW);
- gl.bindBuffer(gl.ARRAY_BUFFER,B[2]);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(mem.buffer,k.data(2),k.count(0)*3),gl.STATIC_DRAW);held=null}
+ gl.bindBuffer(gl.ARRAY_BUFFER,B[2]);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(mem.buffer,k.data(2),k.count(0)*3),gl.STATIC_DRAW);
+ gl.bindBuffer(gl.ARRAY_BUFFER,B[5]);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(mem.buffer,k.data(4),k.count(0)*3),gl.STATIC_DRAW);held=null}
 function panel(){const s=scenes[now];$("about").textContent=s.about;document.querySelectorAll("nav button").forEach((b,i)=>b.setAttribute("aria-pressed",i===now));
  $("sliders").replaceChildren(...s.sliders.map((q,i)=>{const l=document.createElement("label"),show=v=>q[6]?q[6](v):(+v).toFixed(q[3]<0.1?2:q[3]<1?1:0)+q[5];l.innerHTML=`<span>${q[0]}<b></b></span><input type="range" min="${q[1]}" max="${q[2]}" step="${q[3]}">`;const r=l.lastChild,b=l.querySelector("b");r.value=vals[now][i];b.textContent=show(r.value);
   r.oninput=()=>{vals[now][i]=+r.value;b.textContent=show(r.value);if(!q[7])k.set(i,+r.value)};if(q[7])r.onchange=()=>start(now);return l}))}
-function draw(){const C=camera(),nv=k.count(0);gl.viewport(0,0,cv.width,cv.height);gl.clearColor(.902,.918,.929,1);gl.clearStencil(0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT|gl.STENCIL_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);
+function draw(){const C=camera(),nv=k.count(0),W=cv.width,H=cv.height;
+ if(size!==W+","+H){size=W+","+H;pic(1,gl.DEPTH_COMPONENT24,gl.DEPTH_COMPONENT,gl.UNSIGNED_INT,W,H);pic(2,gl.RG16F,gl.RG,gl.HALF_FLOAT,W,H)}
+ const R=.85,c=[view.at[0],view.at[1],.2],S=new Float32Array(16);[SIDE,TOP,SUN].forEach((a,i)=>{const s=i<2?1/R:-1/1.6;for(let j=0;j<3;j++)S[j*4+i]=a[j]*s;S[12+i]=-dot(a,c)*s});S[15]=1;
  const buf=(b,w,l)=>{gl.bindBuffer(gl.ARRAY_BUFFER,B[b]);if(w!==null)gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(mem.buffer,k.data(w),nv*3),gl.DYNAMIC_DRAW);gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,3,gl.FLOAT,false,0,0)};
- const use=p=>{gl.useProgram(p);gl.uniformMatrix4fv(gl.getUniformLocation(p,"M"),false,C.M)};
- gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);
- use(floor_);gl.bindBuffer(gl.ARRAY_BUFFER,B[4]);gl.disableVertexAttribArray(1);gl.disableVertexAttribArray(2);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.TRIANGLES,0,6);
- buf(0,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,B[3]);
- use(flat);gl.enable(gl.STENCIL_TEST);gl.stencilFunc(gl.EQUAL,0,255);gl.stencilOp(gl.KEEP,gl.KEEP,gl.INCR);gl.drawElements(gl.TRIANGLES,n,gl.UNSIGNED_INT,0);gl.disable(gl.STENCIL_TEST);
- gl.disable(gl.BLEND);gl.depthMask(true);buf(1,1,1);buf(2,2,2);use(body);gl.uniform3fv(gl.getUniformLocation(body,"eye"),C.eye);gl.drawElements(gl.TRIANGLES,n,gl.UNSIGNED_INT,0);
+ const at=(p,n)=>gl.getUniformLocation(p,n),use=(p,M)=>{gl.useProgram(p);gl.uniformMatrix4fv(at(p,"M"),false,M)},parts=()=>gl.drawElements(gl.TRIANGLES,n,gl.UNSIGNED_INT,0);
+ gl.enable(gl.DEPTH_TEST);gl.disable(gl.BLEND);gl.depthMask(true);[1,2,3].forEach(i=>gl.disableVertexAttribArray(i));buf(0,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,B[3]);
+ gl.bindFramebuffer(gl.FRAMEBUFFER,F[0]);gl.viewport(0,0,2048,2048);gl.clear(gl.DEPTH_BUFFER_BIT);use(depth,S);parts();
+ gl.bindFramebuffer(gl.FRAMEBUFFER,F[1]);gl.viewport(0,0,W,H);gl.clear(gl.DEPTH_BUFFER_BIT);use(depth,C.M);parts();
+ gl.bindBuffer(gl.ARRAY_BUFFER,B[4]);gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.TRIANGLES,0,6);
+ gl.bindFramebuffer(gl.FRAMEBUFFER,F[2]);gl.bindVertexArray(V);gl.disable(gl.DEPTH_TEST);gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,T[1]);gl.useProgram(closed);gl.uniform1i(at(closed,"z"),1);gl.uniform4f(at(closed,"P"),C.P[0],C.P[5],C.P[10],C.P[14]);gl.uniform2f(at(closed,"off"),C.P[8],0);gl.drawArrays(gl.TRIANGLES,0,3);gl.bindVertexArray(null);
+ gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.clearColor(.902,.918,.929,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);
+ gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,T[2]);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,T[0]);
+ const look=p=>{use(p,C.M);gl.uniform1i(at(p,"sun"),0);gl.uniform1i(at(p,"dark"),2);gl.uniformMatrix4fv(at(p,"S"),false,S)};
+ gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);look(floor_);gl.bindBuffer(gl.ARRAY_BUFFER,B[4]);gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.TRIANGLES,0,6);
+ gl.disable(gl.BLEND);gl.depthMask(true);buf(0,null,0);buf(1,1,1);buf(2,2,2);buf(5,null,3);look(body);gl.uniform3fv(at(body,"eye"),C.eye);gl.uniform3fv(at(body,"l"),SUN);parts();
  if($("down").checked)k.down(...C.up.map(v=>-v));return C}
-function stats(){const r=[...scenes[now].stats(k.stat),["Solver",cost.toFixed(1)+" ms a frame"]];$("stats").replaceChildren(...r.flatMap(([a,b])=>{const t=document.createElement("dt"),d=document.createElement("dd");t.textContent=a;d.textContent=b;return[t,d]}))}
+function stats(){const r=[...scenes[now].stats(k.stat),["Solver",cost.toFixed(1)+" ms a frame"],["Runs at",pace>0.95?"real time":pace.toFixed(2)+" × real time"]];$("stats").replaceChildren(...r.flatMap(([a,b])=>{const t=document.createElement("dt"),d=document.createElement("dd");t.textContent=a;d.textContent=b;return[t,d]}))}
 function step(){const a=performance.now();k.frame();cost+=(performance.now()-a-cost)*0.05}
-let last=0,owe=0,tick=0;
+let last=0,owe=0,tick=0,busy=0,pace=1;
+// A frame of the solver that takes longer than one of the screen is drawn on its way: the motion slows down, the window does not.
+function run(){const a=performance.now();let b=a;while(owe>=1/60){const whole=k.part(),c=performance.now();busy+=c-b;b=c;if(whole){owe-=1/60;cost+=(busy-cost)*0.05;busy=0}if(c-a>13){if(!whole)k.show();owe=Math.min(owe,1/60);break}}}
 function loop(t){const px=Math.min(devicePixelRatio||1,2),w=innerWidth*px|0,h=innerHeight*px|0;if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}
- owe=Math.min(owe+(t-last)/1000,0.05);last=t;while(owe>=1/60){owe-=1/60;if(!paused)step()}draw();if(tick++%8===0)stats();requestAnimationFrame(loop)}
+ const went=(t-last)/1000;last=t;if(paused)owe=0;else{owe=Math.min(owe+went,0.05);const was=k.time();run();if(went>0)pace+=(Math.min((k.time()-was)/went,1.5)-pace)*0.04}draw();if(tick++%8===0)stats();requestAnimationFrame(loop)}
 function pick(x,y){const M=camera().M,p=new Float32Array(mem.buffer,k.data(0),k.count(0)*3);let best=-1,near=1e9;const X=x/innerWidth*2-1,Y=1-y/innerHeight*2,as=innerWidth/innerHeight;
  for(let i=0;i<p.length;i+=3){const a=p[i],b=p[i+1],c=p[i+2],w=M[3]*a+M[7]*b+M[11]*c+M[15],u=(M[0]*a+M[4]*b+M[8]*c+M[12])/w-X,v=(M[1]*a+M[5]*b+M[9]*c+M[13])/w-Y,d=Math.hypot(u*as,v);if(d<0.045){const s=d+w*0.05;if(s<near){near=s;best=i/3}}}
  return best<0?null:{v:best,at:[p[best*3],p[best*3+1],p[best*3+2]]}}

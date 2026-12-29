@@ -199,10 +199,42 @@ Checked on 2026-12-29:
 | Gripper on a ball, a vase and a sharp-edged block | 0.13, 0.06 and 0.26 mm |
 
 A chunky part (a gripper pad) is put in a **cage of cells** that moves the mesh with it. A cell must be
-no larger than the thinnest wall. A surface body uses its own triangles.
+no larger than the thinnest wall. A flat surface body is cloth.
 
 The solver chooses between them from the shape. The person never sees the choice. That choice is not
 written yet: today the caller makes it.
+
+### Cloth
+
+A flat piece is laid out on a grid along its grain and cut exactly to its outline.
+
+- **Threads.** Each warp and weft thread runs from edge to edge and is solved in one go. Fabric does not
+  stretch like rubber, however fine the grid is. It shears easily between the threads, and that is what
+  makes it drape.
+- **Fabrics.** Silk, cotton, wool and canvas are described by what a fabric laboratory measures: weight,
+  stretch, shear and bending.
+- **Battens.** A wooden batten sewn to the cloth is a part of its own. It bends by its section and its
+  material, at any angle to the grain.
+- **Air** pushes on each triangle across its face and drags a little along it.
+- **Layers never pass through each other.** A step starts with nothing crossed. Every two pieces that can
+  meet in it are found first, and each is kept on its own side of the other. This is geometry only,
+  with no neural network. The idea is from Wu et al. 2020, Offset Geometric Contact (2025) and Divide and
+  Truncate (2026). No code of theirs is used.
+
+Checked on 2026-12-29:
+
+| Case | Result |
+|---|---|
+| Strip hanging over an edge, bending stiffness | silk, cotton and canvas within 5 % of the value put in |
+| Batten, sag of its tip | 29.25 mm, beam theory 29.55 mm |
+| Hung curtain, 600 mm long | 0.02 % longer |
+| Drape test at 12 steps a frame against 48 | silk 31 % and 34 %, cotton 40 % and 46 %, canvas 71 % and 73 % |
+| 9 drapes, 2 fabrics in wind, 2 wings, every frame | nothing crossed |
+| 6 cases of cloth picked up and thrown about for 4 seconds, every frame | nothing crossed |
+
+There is published code for this, free to use (Apache-2.0): Gaia in C++, and Newton by NVIDIA. It was not
+taken over, because its real-time figures are for a graphics card. On a 16-core processor the 2025 paper
+gives 21 ms a step for a twisted cloth of 10,000 points, with five steps in a frame.
 
 ### What the crate has now
 
@@ -212,7 +244,7 @@ written yet: today the caller makes it.
 | Measured chain, for springs | works live, rings when plucked |
 | Contact of every soft part with a stiff part's own mesh, with friction | works live |
 | Cage around a closed mesh, for rubber blocks | works live |
-| Sheet with air | works live |
+| Cloth with threads, battens and air, that never passes through itself | works live; slow while it is crumpled hard |
 | Line of nodes with bend and twist, for a straight hose | works live |
 
 Each step has a fixed length. The same movement gives the same shape on the same computer.
@@ -263,10 +295,17 @@ Measured on one core, for one frame. At 60 frames a second there are 16.7 ms.
 |---|---|---|
 | One hose | 1.4 ms | 1.3 ms |
 | Gripper with two rubber fingers | 9 to 10 ms, up to 17 | 13 ms |
-| Two cloth wings | 1.1 ms | 1.4 ms |
+| Two canvas wings with battens, 5,500 points | 10 ms, up to 17 | 22 ms |
+| Cloth of 4,400 points, falling on something | 8 to 19 ms, once 81 | 14 to 39 ms |
+| The same in wind | 10 ms, up to 27 | 22 ms |
+| The same, picked up and thrown about | 100 to 300 ms while it is crumpled | up to 290 ms |
 | One boot at 45° | 4 ms, up to 8 | 5 ms |
 | Lamp with two springs | 3.5 ms, up to 7 | 3 ms |
 | One spring dragged hard against a part | 5 to 18 ms, once 63 | 12 to 15 ms |
+
+Cloth that is crumpled hard is the one case far from real time. The motion then runs slower and the window
+does not. Finding what can meet takes most of that time, and it can be split over several cores or done on
+the graphics card. The published methods do the latter. **Neither is done yet.**
 
 Measuring a boot takes 14 to 20 seconds and a spring 4 to 10, once for each shape. It belongs off the window thread, and the
 result is kept until the body changes. The part is drawn straight until then.
@@ -355,6 +394,9 @@ them soft comes after 7.
 - Bent further than its folds have room for, a boot passes a little into itself. The test boot does so
   past about 60°, and trembles a little there.
 - A spring pulled hard over a round bar trembles by less than 0.1 mm.
+- Crumpled hard, cloth plays in slow motion (see Speed).
+- Where cloth is pulled tight between layers, a few threads stretch more than 10 % for a moment.
+- Cloth does not touch other soft parts yet.
 - Very stiff rubber is untested in the cage. The gripper is tested from 0.4 to 1.2 MPa, about Shore A 10 to 30.
 
 ## Questions for the owner
