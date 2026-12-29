@@ -25,7 +25,7 @@ impl Settings {
 impl Scene {
     /// A part that soft things touch, or that only holds them if it has no triangles; the number to hold things by.
     pub fn part(&mut self, r: &Rigid, mesh: &softcore::Mesh) -> u32 {
-        self.parts.push(if r.collides { Part { verts: mesh.verts.iter().map(|v| p(*v)).collect(), tris: mesh.tris.clone(), rub: r.friction } } else { Part { rub: r.friction, ..Part::default() } }); self.parts.len() as u32 - 1
+        self.parts.push(if r.collides { Part { verts: mesh.verts.iter().map(|v| p(*v)).collect(), tris: mesh.tris.clone(), rub: r.friction, wide: false } } else { Part { rub: r.friction, ..Part::default() } }); self.parts.len() as u32 - 1
     }
     /// A cloth as [`Cloth`] cuts it to its grid, with its battens as parts of their own, sewn on. Its points held by a part, and
     /// the battens clamped in one, follow it from where they are now.

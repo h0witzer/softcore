@@ -2,14 +2,18 @@
 use crate::P;
 use std::collections::HashMap;
 
-/// A part's surface in its own place, and how it rubs (0 to 1). Without triangles it only holds things.
+/// A part's surface in its own place, and how it rubs (0 to 1). Without triangles it only holds things. `wide` for a floor or a
+/// wall whose edges are out of reach, so that nothing ever hangs over them.
 #[derive(Clone, Debug, Default)]
-pub struct Part { pub verts: Vec<P>, pub tris: Vec<[u32; 3]>, pub rub: f32 }
+pub struct Part { pub verts: Vec<P>, pub tris: Vec<[u32; 3]>, pub rub: f32, pub wide: bool }
 
 impl Part {
+    /// How many points its sharp edges get, for a cloth with points `size` apart.
+    pub fn sharp_points(&self, size: f32, near: f32) -> usize { self.sharp(size, near).len() }
     /// Points along its edges and tight bends, on which a cloth with points `size` apart would otherwise hang through by
     /// more than half of `near`.
     pub(crate) fn sharp(&self, size: f32, near: f32) -> Vec<P> {
+        if self.wide { return vec![]; }
         let mut seen = HashMap::new(); let id: Vec<u32> = self.verts.iter().map(|v| { let n = seen.len() as u32; *seen.entry(v.map(|x| (x * 1e6).round() as i64)).or_insert(n) }).collect();
         let mut edge = HashMap::<[u32; 2], Vec<(usize, P, P)>>::new();
         for (t, f) in self.tris.iter().enumerate() { for c in 0..3 { let (a, b) = (f[c], f[(c + 1) % 3]); let (i, j) = (id[a as usize], id[b as usize]); if i != j { let (p, q) = (self.verts[a as usize], self.verts[b as usize]); edge.entry([i.min(j), i.max(j)]).or_default().push(if i < j { (t, p, q) } else { (t, q, p) }); } } }
@@ -20,7 +24,7 @@ impl Part {
             if e.len() == 2 {
                 let (n, m) = (normal(e[0].0), normal(e[1].0)); if dot(n, sub(mid(e[1].0), p)) >= -1e-9 { continue; }     // flat or hollow
                 let angle = dot(n, m).clamp(-1.0, 1.0).acos(); let along = mul(sub(q, p), 1.0 / long); let off = |t: usize| { let d = sub(mid(t), p); let d = sub(d, mul(along, dot(d, along))); 1.5 * dot(d, d).sqrt() };
-                let wide = 0.5 * (off(e[0].0) + off(e[1].0)); let turns = angle * (size / wide.max(1e-9)).max(1.0).min(3.0 / angle.max(1e-6)); if turns * size < 2.0 * near { continue; }
+                let wide = 0.5 * (off(e[0].0) + off(e[1].0)); let turns = angle * (size / wide.max(1e-9)).max(1.0).min(3.0 / angle.max(1e-6)); if turns * size < 4.0 * near { continue; }
             }
             let k = (long / gap).ceil().max(1.0) as usize; for i in 0..=k { let x = add(p, mul(sub(q, p), i as f32 / k as f32)); if taken.insert(x.map(|v| (v / gap * 1.4).round() as i32)) { out.push(x); } }
         }

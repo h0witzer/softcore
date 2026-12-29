@@ -6,3 +6,4 @@ edition = "2021"
 crate-type = ["cdylib", "rlib"]
 [dependencies]
 softcore = { path = ".." }
+softcore-gpu = { path = "../gpu", default-features = false }

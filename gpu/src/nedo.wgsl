@@ -14,10 +14,10 @@ struct Sizes {
     m_tet: u32, m_vert: u32, m_pin: u32, m_pose: u32,
     m_part: u32, m_node: u32, m_skin: u32, m_comp: u32,
     parts: u32, table: u32, cap_vt: u32, cap_ee: u32,
-    dt: f32, damp: f32, gravity: f32, radius: f32,
+    dt: f32, damp: f32, heavy: f32, radius: f32,
     stiff: f32, reach: f32, gamma: f32, slip: f32,
     cell: f32, half_edge: f32, max_log: f32, far: f32,
-    wind: vec4f,
+    wind: vec4f, down: vec4f,                                             // gravity, m/s²; heavy is how much
     block: f32, corners: u32,
 }
 @group(0) @binding(0) var<uniform> u: Sizes;
@@ -28,7 +28,6 @@ struct Sizes {
 @group(0) @binding(5) var<storage, read_write> p: array<vec4u>;          // what may touch: a point and a face, or two edges
 @group(0) @binding(6) var<storage, read_write> a: array<atomic<u32>>;    // counters, sums and lists
 @group(0) @binding(7) var<storage, read_write> h: array<vec4<H>>;        // what the network holds of every point
-@group(1) @binding(0) var<storage, read_write> todo: array<u32>;         // how much there is to do for those
 
 // sections of s, n long each
 const Z = 0u; const Y = 1u; const X0 = 2u; const V = 3u; const PV = 4u; const G = 5u; const LG = 6u; const LU = 7u;
@@ -52,7 +51,7 @@ const NONE = 0xffffffffu;
 // it. Only what a point does besides that can bring two layers together.
 const FINE = 1048576.0; const SPOTS = 4096u;
 fn a_spot(i: u32) -> u32 { return HEAD + 4u * u.n + 2u * u.table + 256u + 4u * i; }
-fn spot(c: vec3i) -> u32 { return a_spot((u32(c.x) * 73856093u ^ u32(c.y) * 19349663u ^ u32(c.z) * 83492791u) & (SPOTS - 1u)); }
+fn spot(c: vec3i) -> u32 { return a_spot(((u32(c.x) * 73856093u) ^ (u32(c.y) * 19349663u) ^ (u32(c.z) * 83492791u)) & (SPOTS - 1u)); }
 fn share(f: vec3f, k: vec3u) -> f32 { let w = mix(1.0 - f, f, vec3f(k)); return w.x * w.y * w.z; }
 fn corner_of(k: u32) -> vec3u { return vec3u(k & 1u, (k >> 1u) & 1u, k >> 2u); }
 fn carried(x: vec3f) -> vec3f {
@@ -191,14 +190,15 @@ fn press_ee(i: u32) {
     let h = close_edges(a0, a1, b0, b1); meet(vec4u(e, f), vec4f(1.0 - h.x, h.x, h.y - 1.0, -h.y), mix(a0, a1, h.x) - mix(b0, b1, h.y));
 }
 
-// the elements, then the points on faces, then the edges on edges: none waits for another, so they go in one job
+// The elements, then the points on faces and the edges on edges: none waits for another, so they go in one job. How many pairs
+// there are is only known here, so as many groups as were sent share them out: each takes every so many-th 64 of them.
 fn groups(k: u32) -> u32 { return (k + 63u) / 64u; }
 fn faces_near() -> u32 { return min(atomicLoad(&a[NVT]), u.cap_vt); }
 fn edges_near() -> u32 { return min(atomicLoad(&a[NEE]), u.cap_ee); }
 fn elements() -> u32 { return u.tris + u.hinges + u.rods + u.sewn + u.tets; }
-@compute @workgroup_size(64) fn forces(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l: u32) {
-    var g = wg.x; let e = groups(elements()); if (g < e) { element(64u * g + l); return; } g -= e;
-    let f = groups(faces_near()); if (g < f) { press_vt(64u * g + l); return; } press_ee(64u * (g - f) + l);
+@compute @workgroup_size(64) fn forces(@builtin(workgroup_id) wg: vec3u, @builtin(num_workgroups) all: vec3u, @builtin(local_invocation_index) l: u32) {
+    let e = groups(elements()); if (wg.x < e) { element(64u * wg.x + l); return; }
+    let f = groups(faces_near()); let end = f + groups(edges_near()); for (var g = wg.x - e; g < end; g += all.x - e) { if (g < f) { press_vt(64u * g + l); } else { press_ee(64u * (g - f) + l); } }
 }
 
 // ------------------------------------------------------------------ all forces on a point, and how large they are
@@ -206,7 +206,7 @@ var<workgroup> sq: array<f32, 64>;
 @compute @workgroup_size(64) fn gather(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l: u32) {
     let sl = u.t_slice + 2u * wg.x; let first = t[sl]; let count = t[sl + 1u]; sq[l] = 0.0;
     if (l < count) {
-        let i = first + l; let z = s[i].xyz; let mat = m[u.m_vert + i]; var g = mat.x * (z - s[at(Y, i)].xyz) / (u.dt * u.dt); g.y += u.gravity * mat.x;
+        let i = first + l; let z = s[i].xyz; let mat = m[u.m_vert + i]; var g = mat.x * (z - s[at(Y, i)].xyz) / (u.dt * u.dt); g -= u.down.xyz * mat.x;
         let bn = s[at(BN, i)];
         if (bn.w > 0.0) { let load = pressed(dot(z - s[at(BP, i)].xyz, bn.xyz)); if (load > 0.0) { g += rubbing(z - s[at(X0, i)].xyz - s[at(BD, i)].xyz, bn.xyz, bn.w * load) - load * bn.xyz; } }
         for (var k = t[u.t_at + i]; k < t[u.t_at + i + 1u]; k++) { g += s[s_force(t[u.t_corner + k])].xyz; }
@@ -398,8 +398,8 @@ fn clip_ee(i: u32) {
     let n = b.n; let c = place_plane(b, max(0.0, max(-dot(n, da0), -dot(n, da1))), max(0.0, max(dot(n, db0), dot(n, db1))), eps);
     clip(e.x, a0, da0, n, c, eps); clip(e.y, a1, da1, n, c, eps); clip(f.x, b0, db0, -n, c, eps); clip(f.y, b1, db1, -n, c, eps);
 }
-@compute @workgroup_size(64) fn clips(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l: u32) {
-    let f = groups(faces_near()); if (wg.x < f) { clip_vt(64u * wg.x + l); return; } clip_ee(64u * (wg.x - f) + l);
+@compute @workgroup_size(64) fn clips(@builtin(workgroup_id) wg: vec3u, @builtin(num_workgroups) all: vec3u, @builtin(local_invocation_index) l: u32) {
+    let f = groups(faces_near()); let end = f + groups(edges_near()); for (var g = wg.x; g < end; g += all.x) { if (g < f) { clip_vt(64u * g + l); } else { clip_ee(64u * (g - f) + l); } }
 }
 fn strays(x: vec3f, i: u32) -> bool { let d = x - on_edge(x, s[at(REF, i)].xyz, s[at(AIM, i)].xyz); let r = 0.5 * u.gamma * u.reach; return dot(d, d) > r * r; }
 fn moved(i: u32) -> vec3f {           // as far as it may go: not through a plane, and not away from the way that was searched
@@ -408,45 +408,51 @@ fn moved(i: u32) -> vec3f {           // as far as it may go: not through a plan
     var lo = 0.0; var hi = 1.0; for (var k = 0u; k < 10u; k++) { let c = 0.5 * (lo + hi); if (strays(x + c * d, i)) { hi = c; } else { lo = c; } } atomicAdd(&a[LOST], 1u); return x + lo * d;
 }
 @compute @workgroup_size(64) fn settle(@builtin(global_invocation_id) id: vec3u) { let i = id.x; if (i >= u.n) { return; } let z = moved(i); s[at(LU, i)] = vec4f(z - s[i].xyz, 0.0); s[i] = vec4f(z, 0.0); }
-@compute @workgroup_size(64) fn settle_first(@builtin(global_invocation_id) id: vec3u) { let i = id.x; if (i >= u.n) { return; } s[i] = vec4f(moved(i), 0.0); }
+@compute @workgroup_size(64) fn settle_first(@builtin(global_invocation_id) id: vec3u) {
+    let i = id.x; if (i == 0u && u.surface > 0u) { if (atomicLoad(&a[NVT]) > u.cap_vt || atomicLoad(&a[NEE]) > u.cap_ee) { atomicAdd(&a[LOST], 65536u); } atomicMax(&a[RUSH + 1u], atomicLoad(&a[RUSH])); atomicStore(&a[RUSH], 0u); }
+    if (i >= u.n) { return; } s[i] = vec4f(moved(i), 0.0); }
 
 // ------------------------------------------------------------------ a step: where it would go, and what lies near
 fn turn(q: vec4f, v: vec3f) -> vec3f { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
 fn back(q: vec4f, v: vec3f) -> vec3f { return turn(vec4f(-q.xyz, q.w), v); }
 fn pose(step: u32, part: u32) -> u32 { return u.m_pose + 2u * (step * u.parts + part); }
+fn to_skin(f: u32, l: vec3f) -> vec3f { let r = u.m_skin + 9u * f; return l - close_tri(m[r].xyz, m[r + 1u].xyz, m[r + 2u].xyz, l).at; }
 @compute @workgroup_size(64) fn predict(@builtin(global_invocation_id) id: vec3u) {
     let i = id.x; if (i >= u.n) { return; } let step = atomicLoad(&a[STEP]);
-    let x = s[i].xyz; let v = s[at(V, i)].xyz; let air = s[at(V, i)].w; s[at(X0, i)] = vec4f(x, 0.0); var y = x + u.dt * u.damp * v; var z = y; z.y -= clamp((s[at(PV, i)].y - v.y) * u.dt, 0.0, u.gravity * u.dt * u.dt);
+    let x = s[i].xyz; let v = s[at(V, i)].xyz; let air = s[at(V, i)].w; s[at(X0, i)] = vec4f(x, 0.0); var y = x + u.dt * u.damp * v; var z = y; if (u.heavy > 0.0) { let way = u.down.xyz / u.heavy; z += clamp(dot(v - s[at(PV, i)].xyz, way) * u.dt, 0.0, u.heavy * u.dt * u.dt) * way; }
     let pin = t[u.t_pin + i]; if (pin != NONE) { let k = pose(step + 1u, pin); y = turn(m[k], m[u.m_pin + i].xyz) + m[k + 1u].xyz; z = y; s[at(PIN, i)] = vec4f(y, 0.0); }
     s[at(Y, i)] = vec4f(y, 0.0); s[at(PROP, i)] = vec4f(z, 0.0); s[at(AIM, i)] = vec4f(z, 0.0); atomicStore(&a[a_part(i)], ONE);
     if (u.surface > 0u) { atomicMax(&a[RUSH], bitcast<u32>(length(z - x - carried(x)))); }
     // the nearest place on a part, at the end of the step
     var far = u.far; if (u.surface > 0u) { far = min(far, u.radius + u.reach + 2.0 * length(z - x)); }     // no further than it can get in this step
-    var best = far * far; var hit = NONE; var bp = vec3f(0.0); var bn = vec3f(0.0); var mu = 0.0; let mat = m[u.m_vert + i];
-    if (mat.w > 0.0 && pin == NONE) { for (var q = 0u; q < u.parts; q++) {
-        let info = m[u.m_part + q]; let root = u32(info.x); let last = u32(info.y); if (root == last) { continue; }
-        let k = pose(step + 1u, q); let l = back(m[k], z - m[k + 1u].xyz); var j = root;
-        while (j < last) {
-            let lo = m[u.m_node + 2u * j]; let hi = m[u.m_node + 2u * j + 1u]; let d = max(max(lo.xyz - l, l - hi.xyz), vec3f(0.0)); let skip = bitcast<u32>(lo.w); let leaf = bitcast<u32>(hi.w);
-            if (dot(d, d) >= best) { j = skip; continue; }
-            if (leaf != NONE) { for (var f = leaf >> 3u; f < (leaf >> 3u) + (leaf & 7u); f++) {
-                let r = u.m_skin + 9u * f; let c = close_tri(m[r].xyz, m[r + 1u].xyz, m[r + 2u].xyz, l); let e = l - c.at; let dd = dot(e, e);
-                if (dd < best) {
-                    best = dd; hit = q; bp = c.at; mu = info.z; let zero = c.b <= vec3f(1e-6); var n = vec3f(m[r].w, m[r + 1u].w, m[r + 2u].w);     // on a face, an edge or a corner
-                    if (zero.x && zero.y) { n = m[r + 5u].xyz; } else if (zero.y && zero.z) { n = m[r + 3u].xyz; } else if (zero.x && zero.z) { n = m[r + 4u].xyz; } else if (zero.z) { n = m[r + 6u].xyz; } else if (zero.x) { n = m[r + 7u].xyz; } else if (zero.y) { n = m[r + 8u].xyz; }
-                    let len = sqrt(dd); bn = n; if (len > 1e-7) { bn = select(-e, e, dot(e, n) >= 0.0) / len; }
-                } } }
-            j += 1u;
-        } } }
-    if (hit == NONE) { s[at(BN, i)] = vec4f(0.0); return; }
-    let k1 = pose(step + 1u, hit); let k0 = pose(step, hit); let q1 = turn(m[k1], bp) + m[k1 + 1u].xyz; s[at(BP, i)] = vec4f(q1, 0.0); s[at(BD, i)] = vec4f(q1 - turn(m[k0], bp) - m[k0 + 1u].xyz, 0.0); s[at(BN, i)] = vec4f(turn(m[k1], bn), sqrt(mu * mat.y));
+    var best = far * far; var hit = NONE; var tri = 0u; var l = vec3f(0.0); let mat = m[u.m_vert + i];
+    if (mat.w > 0.0 && pin == NONE) {
+        // where it was last is most likely still near
+        let was = s[at(BP, i)].w; if (was > 0.0) { let k = pose(step + 1u, u32(was) - 1u); tri = u32(s[at(BD, i)].w); let e = to_skin(tri, back(m[k], z - m[k + 1u].xyz)); let dd = dot(e, e); if (dd < best) { best = dd; hit = u32(was) - 1u; } }
+        for (var q = 0u; q < u.parts; q++) {
+            let info = m[u.m_part + q]; var j = u32(info.x); let last = u32(info.y); if (j == last) { continue; } let k = pose(step + 1u, q); l = back(m[k], z - m[k + 1u].xyz);
+            while (j < last) {
+                let lo = m[u.m_node + 2u * j]; let hi = m[u.m_node + 2u * j + 1u]; let d = max(max(lo.xyz - l, l - hi.xyz), vec3f(0.0)); let leaf = bitcast<u32>(hi.w);
+                if (dot(d, d) >= best) { j = bitcast<u32>(lo.w); continue; }
+                if (leaf != NONE) { for (var f = leaf >> 3u; f < (leaf >> 3u) + (leaf & 7u); f++) { let e = to_skin(f, l); let dd = dot(e, e); if (dd < best) { best = dd; hit = q; tri = f; } } }
+                j += 1u;
+            }
+        }
+    }
+    if (hit == NONE) { s[at(BN, i)] = vec4f(0.0); s[at(BP, i)] = vec4f(0.0); return; }
+    let k1 = pose(step + 1u, hit); let k0 = pose(step, hit); l = back(m[k1], z - m[k1 + 1u].xyz); let r = u.m_skin + 9u * tri; let c = close_tri(m[r].xyz, m[r + 1u].xyz, m[r + 2u].xyz, l);
+    // the way out over the face, or over the edge or the corner it is nearest to
+    let zero = c.b <= vec3f(1e-6); var n = vec3f(m[r].w, m[r + 1u].w, m[r + 2u].w);
+    if (zero.x && zero.y) { n = m[r + 5u].xyz; } else if (zero.y && zero.z) { n = m[r + 3u].xyz; } else if (zero.x && zero.z) { n = m[r + 4u].xyz; } else if (zero.z) { n = m[r + 6u].xyz; } else if (zero.x) { n = m[r + 7u].xyz; } else if (zero.y) { n = m[r + 8u].xyz; }
+    let e = l - c.at; let len = length(e); if (len > 1e-7) { n = select(-e, e, dot(e, n) >= 0.0) / len; }
+    let q1 = turn(m[k1], c.at) + m[k1 + 1u].xyz; s[at(BP, i)] = vec4f(q1, f32(hit + 1u)); s[at(BD, i)] = vec4f(q1 - turn(m[k0], c.at) - m[k0 + 1u].xyz, f32(tri)); s[at(BN, i)] = vec4f(turn(m[k1], n), sqrt(m[u.m_part + hit].z * mat.y));
 }
 @compute @workgroup_size(64) fn finish(@builtin(global_invocation_id) id: vec3u) {
     let i = id.x; if (i == 0u) { atomicAdd(&a[STEP], 1u); } if (i >= u.n) { return; } let v = s[at(V, i)]; s[at(PV, i)] = vec4f(v.xyz, 0.0); let d = s[i].xyz - s[at(X0, i)].xyz; s[at(V, i)] = vec4f(d / u.dt, 0.0);
     if (u.surface > 0u) { carry(s[i].xyz, d); }
 }
 fn cell_of(x: vec3f) -> vec3i { return vec3i(floor(x / u.cell)); }
-fn column(y: i32, z: i32) -> u32 { return u32(y) * 19349663u ^ u32(z) * 83492791u; }         // cells in a row along x lie side by side
+fn column(y: i32, z: i32) -> u32 { return (u32(y) * 19349663u) ^ (u32(z) * 83492791u); }         // cells in a row along x lie side by side
 fn cell(c: vec3i) -> u32 { return (column(c.y, c.z) + u32(c.x)) & (u.table - 1u); }
 @compute @workgroup_size(256) fn clear(@builtin(global_invocation_id) id: vec3u) { if (id.x < 2u * u.table) { atomicStore(&a[a_cell(id.x)], 0u); } if (id.x < 4u * SPOTS) { atomicStore(&a[a_spot(0u) + id.x], 0u); } if (id.x == 0u) { atomicStore(&a[NVT], 0u); atomicStore(&a[NEE], 0u); } }
 @compute @workgroup_size(64) fn shift(@builtin(global_invocation_id) id: vec3u) { let i = id.x; if (i >= u.n) { return; } let y = s[i].xyz; let x = y + carried(y); s[i] = vec4f(x, 0.0); s[at(REF, i)] = vec4f(x, 0.0); }
@@ -507,9 +513,4 @@ fn look(what: Look, edges: bool) {
     if (id.x >= u.edges) { return; } let e = edge(id.x); let x = cand(e.x); let y = cand(e.y); let own = u.reach + max(length(go(e.x)), length(go(e.y))); let far = own + rush() + u.half_edge;
     var least = min(x, y) - far; least.x = middle(id.x).x;
     look(Look(x, y, y, own, least, max(x, y) + far, rush(), vec3u(e, NONE), vec2i(0)), true);
-}
-@compute @workgroup_size(1) fn plan() {
-    let nv = atomicLoad(&a[NVT]); let ne = atomicLoad(&a[NEE]); if (nv > u.cap_vt || ne > u.cap_ee) { atomicAdd(&a[LOST], 65536u); }
-    let g = groups(faces_near()) + groups(edges_near()); todo[0] = g; todo[1] = 1u; todo[2] = 1u; todo[3] = groups(elements()) + g; todo[4] = 1u; todo[5] = 1u;
-    atomicMax(&a[RUSH + 1u], atomicLoad(&a[RUSH])); atomicStore(&a[RUSH], 0u);
 }

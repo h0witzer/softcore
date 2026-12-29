@@ -594,6 +594,7 @@ name = "softcore-demo"
 version = "0.1.0"
 dependencies = [
  "softcore",
+ "softcore-gpu",
 ]
 
 [[package]]
@@ -603,6 +604,7 @@ dependencies = [
  "bytemuck",
  "pollster",
  "softcore",
+ "softcore-demo",
  "wgpu",
 ]
 

@@ -6,6 +6,7 @@ description = "Real-time soft bodies on part meshes: hoses, cloth and rubber, fo
 
 [workspace]
 members = ["demo", "gpu"]
+resolver = "2"
 
 [profile.release]
 opt-level = 3
