@@ -24,36 +24,34 @@ It shows plausible motion. It does not calculate stress or force, and it never r
    by nearness, order or count.
 5. **The window never waits for the solver.** If the solver falls behind, the soft motion runs
    slower. The viewport does not.
-6. **No new mode.** Soft is a property of a component. A soft part that has settled costs nothing.
+6. **The body's shape decides how it moves, never its history.** A part is often made by many features,
+   and an imported part has none. Nobody is asked what kind of part it is.
+7. **No new mode.** Soft is a property of a component. A soft part that has settled costs nothing.
 
 ## Using it
 
 1. Model each soft part straight, in a component of its own.
-2. Right-click the component and choose **Soft**. Choose the kind and the softness.
+2. Right-click the component and choose **Soft**.
 3. Add a joint at each end that is held. The Joint command is the one people already use.
 4. For parts that touch something, put both in a contact set.
 5. Drag a part, use Drive Joints, or play a motion study. The soft parts follow, then settle.
 
-### Kinds
+### Softness
 
-SolidCraft suggests a kind from the feature that made the body. The person can change it.
+There is one setting: how stiff the material is.
 
-| Kind | Suggested when the body is made by | Softness is set as | Starting value |
-|---|---|---|---|
-| Cable | Sweep, Cable Body | bending modulus, MPa | 20 |
-| Spring | Coil | stiffness, N/mm | from the Coil feature and steel, see below |
-| Boot | Revolve | Shore A | 50 |
-| Rubber | any other solid | Shore A | 30 |
-| Cloth | any open surface | weight, g/m², and stretch | to be chosen |
+- It starts from the Young's modulus on the material's card, if there is one.
+- The person can type another value, in MPa or in Shore A. Gent's formula turns Shore A into MPa: 30
+  gives 1.1, 50 gives 2.5 and 70 gives 5.5.
+- The built-in materials have a density and no stiffness. This feature needs a stiffness for rubber,
+  silicone and spring steel at least.
+- A cable needs a material of its own. Many thin strands bend far more easily than a solid copper bar,
+  and the outside shape does not show that. The hose on the test page uses 20 MPa.
+- Weight comes from the material's density.
 
-- **Spring stiffness** is `G d⁴ / (8 D³ n)`, with the wire diameter `d`, coil diameter `D` and turns
-  `n` read from the Coil feature and `G` = 79 GPa for steel.
-  Example: 1 mm wire, 11 mm coil diameter and 30 turns gives 0.25 N/mm.
-- **Shore A** becomes Young's modulus with Gent's formula: 30 gives 1.1 MPa, 50 gives 2.5 MPa and
-  70 gives 5.5 MPa.
-- If the material's card has a Young's modulus, Boot and Rubber start from that value.
-- **Weight** comes from the body's material. If none is assigned, the soft motion uses a density for
-  the kind (rubber: 1.1 g/cm³). The part's mass properties do not change.
+A steel coil acts as a spring because of its shape. A folded rubber tube acts as a boot for the same
+reason. A surface body has no thickness, so it also needs a weight per area. SolidCraft already knows
+whether a body is a solid or a surface.
 
 ### Joints on a soft part
 
@@ -70,7 +68,8 @@ by**, and the person can choose another. If that joint is deleted or suppressed,
 another of the part's joints and says which. All other joints only pull their own end of the part.
 
 The joint must be on a face of the soft part. A joint on a bare point is refused, because it names
-nothing to hold.
+nothing to hold. An imported solid (STEP) has faces, so it works in the same way. An imported mesh (STL)
+must go through Convert Mesh first if it has to be held.
 
 A part held only by a soft part is not held at all. It is listed as floating, as it is today. In a
 boot over a wrist, the wrist needs its own joint inside the boot.
@@ -118,8 +117,7 @@ On the component, in one optional field:
 
 ```
 soft: {
-  kind: cable | spring | boot | rubber | cloth,
-  softness: number or expression, in the kind's unit,
+  stiffness: number or expression; empty means from the material,
   placed_by: joint id, always written; empty while the part has no joint
 }
 ```
@@ -136,9 +134,9 @@ soft: {
 
 | Command | Does |
 |---|---|
-| `soft.set` | component, kind?, softness?, placed_by? One undo step |
+| `soft.set` | component, stiffness?, placed_by? One undo step |
 | `soft.clear` | makes the component stiff again. Warns if its joints will then lock a mechanism |
-| `soft.list` | each soft part, its kind, softness, held faces, and whether it is too short |
+| `soft.list` | each soft part, its stiffness, held faces, and whether it is too short |
 
 Screenshots, renders and `motion.export_animation` without a window use the same solver, so agents
 and the CLI see the same shapes.
@@ -148,23 +146,53 @@ and the CLI see the same shapes.
 It is this crate, moved to `crates/softcore`: layer 1, beside `crates/dynamics`. It knows nothing of
 documents. It gets meshes, held faces and moving frames, and it gives back vertex positions.
 
-| How it solves | Used for | State |
-|---|---|---|
-| **Spine:** a line of nodes from one held end to the other, with stretch, bend and twist. The mesh follows the line | cable | works |
-| | spring, boot | to build: a spine that can stretch and squash a lot |
-| **Cage:** a lattice of cells around the mesh | rubber | works |
-| **Sheet:** the mesh's own triangles, with air | cloth | works |
+### One method for every solid
 
-- A **spring** is one spine along its axis and not a spine along the wire. That needs about 15 nodes
-  where the wire would need several hundred. The wire keeps its thickness as the coils open.
-- A **boot** is also a spine. The cage's cells are larger than a boot's wall, so it would glue the
-  folds together. If a spine looks wrong on a sharp bend, the next thing to try is a sheet with
-  thickness.
-- Each step has a fixed length. The same movement gives the same shape on the same computer.
+1. Put a cage of cells around the mesh. The mesh moves with the cage.
+2. Where two walls pass through one cell and do not join there, each wall gets its own copy of the
+   cell. Without this, the turns of a spring and the folds of a boot are glued together.
+3. When the part is marked soft, work out once how stiff the straight body really is, slowly and
+   finely. Correct the cage with the result.
+4. Each step, solve the whole cage at once. Fixing one cell after another does not carry a force down a
+   long part: the hose sagged 30 times too much that way.
 
-Checks that pass today, against values worked out on paper: a cable's sag (4.38 mm, paper 4.66), the
-twist at which a cable kicks out sideways, a hanging rubber bar's stretch (4.00 mm, paper 3.89), and
-a ball held by friction alone.
+A surface body uses its own triangles in place of a cage.
+
+Steps 1 and 2 were tested on 2026-12-29 with `experiments/shape_only_cage.py`. It gets filled space
+only, with no features and no names, as an import would. It is a still test and not a live one. One
+end is held and the other is moved. The numbers say how many times too stiff the cage is.
+
+| Shape | Cells | Turns or folds glued: stretch | Kept apart: stretch | Kept apart: sideways |
+|---|---|---|---|---|
+| Coil, 2 mm wire, 11 mm coil, 5 turns | 2 mm | 1178 | 1.7 | 1.8 |
+| | 4 mm | 7118 | 2.7 | 2.8 |
+| Round bar, 6 mm | 3 mm | 1.1 | 1.1 | 1.6 |
+| | 6 mm | 1.5 | 1.5 | 4.3 |
+| Boot, 2 mm wall, 3 folds | 3 mm | 70 | 25 | 6.2 |
+| | 6 mm | 382 | 244 | 28 |
+
+- **Coil:** good. One correction number brings both directions within 7 %.
+- **Bar:** good with two cells across, poor with one.
+- **Boot:** not good enough. A 3 mm cell cannot bend a 2 mm wall. One correction number is not enough
+  either: with the stretch corrected, it is 4 times too soft sideways. It needs at least two numbers, or
+  smaller cells. This is the open problem of the method.
+
+### What the crate has now
+
+| | State |
+|---|---|
+| Cage around a closed mesh, for rubber blocks | works live, without steps 2 to 4 |
+| Sheet with air | works live |
+| Line of nodes with bend and twist, for a straight hose | works live |
+
+The line stays as the fast way to solve a long part that is only a cell or two across. It would use
+the same measured stiffness. The solver chooses it from the cage. The person never sees the choice.
+
+Each step has a fixed length. The same movement gives the same shape on the same computer.
+
+Checks that pass today, against values worked out on paper: a hose's sag (4.38 mm, paper 4.66), the
+twist at which a hose kicks out sideways, a hanging rubber bar's stretch (4.00 mm, paper 3.89), and a
+ball held by friction alone.
 
 ### Before the crate can move
 
@@ -211,7 +239,7 @@ Measured on one core, for one frame. At 60 frames a second there are 16.7 ms.
 | Two cloth wings | 1.1 ms | 1.5 ms |
 
 The balanced arm has ten soft parts: two cables, three springs, two boots and three fingers. The
-fingers will cost the most. My estimate is that the
+fingers and boots will cost the most. My estimate is that the
 arm needs several cores on a desktop and larger cells in the browser. **This is not measured.** It is
 the first thing the balanced arm has to show.
 
@@ -219,15 +247,17 @@ the first thing the balanced arm has to show.
 
 A desk-lamp arm with a rubber gripper. Every soft part is modelled straight.
 
-| Soft part | Kind | Held by |
+| Soft part | Material | Held by |
 |---|---|---|
-| Base boot | Boot | base ring (rigid), lower arm (rigid) |
-| Two lower springs | Spring | pin on the base (ball), collar on the lower arm (ball) |
-| Upper spring | Spring | pin above the elbow (ball), collar on the upper arm (ball) |
-| Wrist boot | Boot | upper arm ring (rigid), gripper ring (rigid) |
-| Rear cable | Cable | base (rigid), clip on the upper arm (rigid) |
-| Front cable | Cable | clip on the upper arm (rigid), gripper (rigid) |
-| Three fingers | Rubber | one jaw each (rigid) |
+| Base boot | rubber | base ring (rigid), lower arm (rigid) |
+| Two lower springs | spring steel | pin on the base (ball), collar on the lower arm (ball) |
+| Upper spring | spring steel | pin above the elbow (ball), collar on the upper arm (ball) |
+| Wrist boot | rubber | upper arm ring (rigid), gripper ring (rigid) |
+| Rear cable | cable | base (rigid), clip on the upper arm (rigid) |
+| Front cable | cable | clip on the upper arm (rigid), gripper (rigid) |
+| Three fingers | silicone | one jaw each (rigid) |
+
+One spring comes in as a STEP file, so that the arm also tests a part with no history.
 
 Stiff joints: shoulder, elbow, wrist (inside the boot), and three jaw slides linked to move together.
 The ball is joined to the gripper. In the first version friction does not carry it, because a soft
@@ -246,10 +276,11 @@ It passes when:
 
 **In this repository first:**
 
-1. Springs: a spine that stretches. Check it against the spring formula.
-2. Boots on the same spine.
-3. Contact with a part's real mesh. Today a stiff part is only a rounded box.
-4. The balanced arm, built in SolidCraft and exported as meshes, running on the test page.
+1. Separate cells for walls that do not join. Try it live on a coil.
+2. Solve the whole cage at once in each step.
+3. Measure the straight body once and correct the cage. Check it on the coil, the bar and the boot.
+4. Contact with a part's real mesh. Today a stiff part is only a rounded box.
+5. The balanced arm, built in SolidCraft and exported as meshes, running on the test page.
 
 **Then SolidCraft, one behaviour in each pull request:**
 
@@ -258,11 +289,11 @@ It passes when:
 | 0 | An issue with this document, and the owner's yes | nothing yet |
 | 1 | The solver crate with its tests | nothing yet |
 | 2 | Soft on a component, and the joint rule | drive a hinge with a boot joined at both sides. Commands only |
-| 3 | Cables and springs drawn live | see them move in a drag, a drive and a study |
-| 4 | Boots | the same for boots |
-| 5 | Rubber and contact sets | squash gripper fingers |
+| 3 | Soft solids held at their ends, drawn live | see cables, springs and boots move in a drag, a drive and a study |
+| 4 | Stiffness for built-in materials, and a cable material | leave the softness alone in most cases |
+| 5 | Soft parts in contact sets | squash gripper fingers |
 | 6 | Pull a soft part with the mouse | |
-| 7 | Cloth, with air | flap a wing |
+| 7 | Soft surface bodies, with air | flap a wing |
 
 Pull request 3 changes the motion study player, which #42498 also changes. The two need to be agreed
 first.
