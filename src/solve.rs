@@ -4,32 +4,43 @@ use crate::math::*;
 use crate::mesh::Mesh;
 
 use crate::fine::Measured;
-use crate::{Chain, Cloth, Hose, Rubber};
+use crate::{Chain, Cloth, Hose, Rubber, Solid};
 use std::collections::HashMap;
+use std::sync::Arc;
 
-/// A part of the assembly: a box of half size `half` rounded by `radius` for contact. Driven by
-/// its joint where `inv_mass` is 0, free otherwise.
+/// A part of the assembly. Soft bodies touch its own mesh where it has one ([`Rigid::shaped`]),
+/// else a box of half size `half` rounded by `radius`; free parts rest on each other by their boxes.
+/// Driven by its joint where `inv_mass` is 0, free otherwise.
 #[derive(Clone, Debug)]
 pub struct Rigid {
     pub pos: V3, pub q: Quat, pub vel: V3, pub spin: V3,
     pub inv_mass: f32, pub inv_inertia: V3,
     pub half: V3, pub radius: f32, pub friction: f32, pub collides: bool,
+    pub shape: Option<Arc<Solid>>,
     was: (V3, Quat),
 }
 impl Rigid {
     pub fn driven(pos: V3, half: V3, radius: f32) -> Rigid {
-        Rigid { pos, q: Quat::ID, vel: V3::ZERO, spin: V3::ZERO, inv_mass: 0.0, inv_inertia: V3::ZERO, half, radius, friction: 0.6, collides: true, was: (pos, Quat::ID) }
+        Rigid { pos, q: Quat::ID, vel: V3::ZERO, spin: V3::ZERO, inv_mass: 0.0, inv_inertia: V3::ZERO, half, radius, friction: 0.6, collides: true, shape: None, was: (pos, Quat::ID) }
     }
     pub fn free(pos: V3, half: V3, radius: f32, mass: f32) -> Rigid {
         let s = half + v3(radius, radius, radius) * 0.8;
         let i = |a: f32, b: f32| 3.0 / (mass * (a * a + b * b));
         Rigid { inv_mass: 1.0 / mass, inv_inertia: v3(i(s.y, s.z), i(s.x, s.z), i(s.x, s.y)), ..Rigid::driven(pos, half, radius) }
     }
+    /// Lets soft bodies touch the part's own mesh, given in the part's coordinates.
+    pub fn shaped(mut self, mesh: &Mesh) -> Rigid { self.shape = Some(Arc::new(Solid::new(mesh))); self }
+    fn reach(&self) -> f32 { self.shape.as_ref().map_or(self.half.len() + self.radius, |s| s.reach) }
     pub fn ghost(mut self) -> Rigid { self.collides = false; self }
     pub fn at(&self, local: V3) -> V3 { self.q.rot(local) + self.pos }
     /// Distance from the surface to `p` (below 0 inside) and the way out.
-    fn distance(&self, p: V3) -> (f32, V3) {
+    pub fn distance(&self, p: V3) -> (f32, V3) {
         let l = self.q.conj().rot(p - self.pos);
+        if let Some(s) = &self.shape { let (d, n) = s.distance(l); return (d, self.q.rot(n)); }
+        self.boxed(l)
+    }
+    /// The same from its rounded box, for a point in the part's coordinates.
+    fn boxed(&self, l: V3) -> (f32, V3) {
         let s = v3(l.x.signum(), l.y.signum(), l.z.signum());
         let d = v3(l.x.abs() - self.half.x, l.y.abs() - self.half.y, l.z.abs() - self.half.z);
         let o = v3(d.x.max(0.0), d.y.max(0.0), d.z.max(0.0));
@@ -50,6 +61,8 @@ impl Rigid {
     }
     /// How far the point of the part now at `p` moved in this step.
     fn moved(&self, p: V3) -> V3 { p - (self.was.1.rot(self.q.conj().rot(p - self.pos)) + self.was.0) }
+    /// How far it went in this step and how it turned.
+    pub(crate) fn gone(&self) -> (V3, V3) { let d = self.q.times(self.was.1.conj()); (self.pos - self.was.0, d.v * (2.0 * d.w.signum())) }
 }
 
 /// A point of a soft body: up to four particles and their shares.
@@ -251,10 +264,10 @@ impl World {
             let w = WAYS[way];
             Tether { i: self.tets[tet_at[id(c)] + way].i, b: [1.0 - r[w[0]], r[w[0]] - r[w[1]], r[w[1]] - r[w[2]], r[w[2]]] }
         }).collect();
-        // about one contact a cell: more would argue over the same particles
+        // about two contacts a cell each way: with fewer, a part's edges press in between them
         let mut seen = std::collections::HashSet::new();
         for (p, t) in skin.verts.iter().zip(&verts) {
-            if seen.insert([p.x, p.y, p.z].map(|a| (a / (cell * 0.8)).round() as i32)) { self.touches.push(Touch { at: *t, radius: 0.0, skips, grip: None, press: (0, 0.0, 0.0) }); }
+            if seen.insert([p.x, p.y, p.z].map(|a| (a / (cell * 0.45)).round() as i32)) { self.touches.push(Touch { at: *t, radius: 0.0, skips, grip: None, press: (0, 0.0, 0.0) }); }
         }
         Skin::Held { verts }
     }
@@ -295,7 +308,7 @@ impl World {
         }
         self.solve_links(per);
         self.solve_rods(per);
-        if self.looked % 4 == 0 { self.look_around(); }
+        if self.looked % 4 == 0 { self.look_around(h); }
         self.looked = self.looked.wrapping_add(1);
         // there and back, so that no order of solving favours a direction
         for r in &mut self.pressed { *r = 0.0; }
@@ -537,16 +550,18 @@ impl World {
         self.held_w = w;
     }
 
-    /// Lists the points near each part, so a step looks at those alone. Good for four steps: a
-    /// point would have to cross 10 mm in them to be missed.
-    fn look_around(&mut self) {
+    /// Lists the points that can get to each part in the next four steps, so that a step looks at
+    /// those alone.
+    fn look_around(&mut self, h: f32) {
         self.near.clear();
+        let fast = self.v.iter().map(|v| v.len2()).fold(0.0, f32::max).sqrt();
         for (i, t) in self.touches.iter_mut().enumerate() {
             let p = t.at.at(&self.x);
             for (k, r) in self.rigids.iter().enumerate() {
                 if !r.collides || t.skips & (1 << k) != 0 { continue; }
-                let reach = r.half.len() + r.radius + t.radius + 0.01;
-                if (p - r.pos).len2() < reach * reach && r.distance(p).0 < t.radius + 0.01 { self.near.push((k as u32, i as u32)); }
+                let room = 0.001 + 6.0 * h * (fast + r.vel.len() + r.spin.len() * r.reach());
+                let reach = r.reach() + t.radius + room;
+                if (p - r.pos).len2() < reach * reach && r.distance(p).0 < t.radius + room { self.near.push((k as u32, i as u32)); }
                 else if t.grip.is_some_and(|g| g.0 == k) { t.grip = None; }
             }
         }
@@ -611,11 +626,11 @@ impl World {
                     // corners of the free part on the driven one, then the other way about
                     let (d, n, on) = if c < 8 {
                         let p = corner(&self.rigids[a]);
-                        let (d, n) = self.rigids[b].distance(p);
+                        let (d, n) = self.rigids[b].boxed(self.rigids[b].q.conj().rot(p - self.rigids[b].pos));
                         (d - self.rigids[a].radius, n, p - n * self.rigids[a].radius)
                     } else {
                         let p = corner(&self.rigids[b]);
-                        let (d, n) = self.rigids[a].distance(p);
+                        let (d, n) = self.rigids[a].boxed(self.rigids[a].q.conj().rot(p - self.rigids[a].pos));
                         (d - self.rigids[b].radius, -n, p - n * self.rigids[b].radius)
                     };
                     let deep = -d;

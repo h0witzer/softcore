@@ -1,4 +1,4 @@
-//! Four assemblies with soft parts, each part modeled straight or flat, and what the page calls.
+//! Five assemblies with soft parts, each part modeled straight or flat, and what the page calls.
 use softcore::fine::Measured;
 use softcore::math::*;
 use softcore::*;
@@ -26,7 +26,7 @@ fn ease(t: f32) -> f32 { let t = t.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 impl Scene {
     pub fn new(kind: u32, set: [f32; 6]) -> Scene {
         let mut s = Scene { world: World::new(), kind, t: 0.0, steps: 16, set, skins: vec![], rod: None, free: usize::MAX, air: V3::ZERO, hose: 0..0, black: vec![], verts: vec![], normals: vec![], colours: vec![], tris: vec![], stats: [0.0; 4] };
-        match kind { 0 => s.arm(), 1 => s.gripper(), 2 => s.flyer(), _ => s.boot() }
+        match kind { 0 => s.arm(), 1 => s.gripper(), 2 => s.flyer(), 3 => s.boot(), _ => s.lamp() }
         s.show();
         s
     }
@@ -47,14 +47,14 @@ impl Scene {
         let table = Rigid::driven(v3(0.0, 0.0, -0.05), v3(2.0, 2.0, 0.05), 0.0);
         self.world.add_part(table);
         let post = Mesh::lathe(&[[0.0, 0.0], [0.075, 0.0], [0.075, 0.018], [0.042, 0.018], [0.042, 0.25], [0.0, 0.25]], 48);
-        self.part(Rigid::driven(V3::ZERO, v3(0.0, 0.0, 0.25), 0.042), post, DARK);
+        self.part(Rigid::driven(V3::ZERO, v3(0.0, 0.0, 0.25), 0.042).shaped(&post), post, DARK);
         for (l, c) in [(0.26, STEEL), (0.24, ORANGE)] {
             let mut m = Mesh::cuboid(v3(0.022, 0.02, l / 2.0)).moved(Quat::ID, V3::Z * (l / 2.0));
             let hub = Mesh::lathe(&[[0.0, -0.028], [0.036, -0.028], [0.036, 0.028], [0.0, 0.028]], 40).moved(Quat::turn(V3::X, PI / 2.0), V3::ZERO);
             m.add(&hub);
             // the contact box sits about its own middle; the drive puts it there
             for v in &mut m.verts { *v -= V3::Z * (l / 2.0); }
-            self.part(Rigid::driven(V3::ZERO, v3(0.018, 0.016, l / 2.0 - 0.004), 0.006), m, c);
+            self.part(Rigid::driven(V3::ZERO, v3(0.018, 0.016, l / 2.0 - 0.004), 0.006).shaped(&m), m, c);
         }
         let (len, r) = (self.set[0] * 1e-3, 0.008);
         let place = (Quat::turn(V3::Y, PI / 2.0), v3(-len / 2.0, -0.24, 0.16));
@@ -83,13 +83,21 @@ impl Scene {
         self.steps = 60;
         self.world.damping = 2.0;
         self.world.add_part(Rigid::driven(v3(0.0, 0.0, -0.05), v3(2.0, 2.0, 0.05), 0.0));
-        let block = self.set[1] > 0.5;
-        let (half, r) = if block { (v3(0.019, 0.017, 0.022), 0.004) } else { (V3::ZERO, 0.027) };
+        let (half, r) = match self.set[1] as u32 { 0 => (V3::ZERO, 0.027), 1 => (v3(0.019, 0.017, 0.022), 0.004), _ => (v3(0.011, 0.011, 0.022), 0.004) };
         // on a stand, so the fingers reach past its middle and can wrap it
         self.part(Rigid::driven(v3(0.0, 0.0, STAND / 2.0), v3(0.007, 0.007, STAND / 2.0), 0.0), Mesh::lathe(&[[0.0, -STAND / 2.0], [0.022, -STAND / 2.0], [0.022, 0.004 - STAND / 2.0], [0.008, 0.008 - STAND / 2.0], [0.008, STAND / 2.0 - 0.003], [0.011, STAND / 2.0], [0.0, STAND / 2.0]], 40), DARK);
         let mut part = Rigid::free(v3(0.0, 0.0, STAND + half.z + r), half, r, 0.08);
         part.friction = self.set[2];
-        self.free = self.part(part, Mesh::rounded(half, r, 24), BLUE);
+        let mesh = if self.set[1] > 1.5 {
+            // a vase: belly, neck and lip, all felt by the fingers
+            let at = |a: f32| if a < 0.55 { 0.016 + 0.0105 * (PI * a / 0.55).sin().max(0.0).powf(0.8) } else { 0.0115 + 0.0045 * (0.5 + 0.5 * (TAU * (a - 0.55) / 0.72).cos()) };
+            let mut p = vec![[0.0, -0.026]];
+            p.extend((0..=28).map(|i| { let a = i as f32 / 28.0; [at(a), -0.026 + 0.052 * a] }));
+            p.push([0.0, 0.026]);
+            Mesh::lathe(&p, 48)
+        } else { Mesh::rounded(half, r, 24) };
+        part = part.shaped(&mesh);
+        self.free = self.part(part, mesh, BLUE);
         let palm = Mesh::cuboid(v3(0.085, 0.02, 0.012));
         self.part(Rigid::driven(v3(0.0, 0.0, 0.128), V3::ZERO, 0.0).ghost(), palm, DARK);
         for s in [1.0f32, -1.0] {
@@ -113,13 +121,14 @@ impl Scene {
         self.steps = 16;
         self.world.damping = 1.0;
         let post = Mesh::lathe(&[[0.0, 0.0], [0.032, 0.0], [0.032, 0.003], [0.0165, 0.005], [0.0165, BOOT_AT - 0.001], [0.0133, BOOT_AT - 0.001], [0.0133, BOOT_AT + 0.005], [0.004, BOOT_AT + 0.008], [0.004, BALL - 0.003], [0.0, BALL - 0.003]], 56);
-        let post = self.part(Rigid::driven(V3::ZERO, V3::ZERO, 0.0).ghost(), post, DARK);
-        self.part(Rigid::driven(v3(0.0, 0.0, BALL), V3::ZERO, 0.0).ghost(), Mesh::rounded(V3::ZERO, 0.0055, 20), STEEL);
+        let post = self.part(Rigid::driven(V3::ZERO, V3::ZERO, 0.0).shaped(&post), post, DARK);
+        let ball = Mesh::rounded(V3::ZERO, 0.0055, 20);
+        self.part(Rigid::driven(v3(0.0, 0.0, BALL), V3::ZERO, 0.0).shaped(&ball), ball, STEEL);
         // the lever, about the ball: a stem in the boot, a shoulder its collar sits on, a link
         let top = BOOT_LONG / 2.0;
         let mut lever = Mesh::lathe(&[[0.0, 0.003], [0.004, 0.003], [0.004, top - 0.008], [0.0133, top - 0.005], [0.0133, top + 0.001], [0.0165, top + 0.001], [0.0165, top + 0.005], [0.0055, top + 0.012], [0.0045, top + 0.066], [0.0, top + 0.066]], 56);
         lever.add(&Mesh::rounded(V3::ZERO, 0.0095, 24).moved(Quat::ID, V3::Z * (top + 0.072)));
-        let lever = self.part(Rigid::driven(v3(0.0, 0.0, BALL), V3::ZERO, 0.0).ghost(), lever, ORANGE);
+        let lever = self.part(Rigid::driven(v3(0.0, 0.0, BALL), V3::ZERO, 0.0).shaped(&lever), lever, ORANGE);
         let Some(mut made) = Measured::read(include_bytes!("../boot.bin")) else { return };
         let mut mesh = boot_mesh();
         if self.set[3] > 0.5 {
@@ -137,6 +146,42 @@ impl Scene {
         self.skin(skin, &mesh, RUBBER * 1.3);
         let cut = self.colours.len() - (mesh.verts.len() - boot_mesh().verts.len());
         for c in &mut self.colours[cut..] { *c = v3(0.62, 0.66, 0.70); }
+    }
+
+    /// A lamp arm held up by two steel springs, modeled relaxed and hooked over their pins.
+    fn lamp(&mut self) {
+        self.steps = 16;
+        self.world.damping = 0.8;
+        let along_y = |r: f32, half: f32, at: V3| Mesh::lathe(&[[0.0, -half], [r, -half], [r, half], [0.0, half]], 32).moved(Quat::turn(V3::X, PI / 2.0), at);
+        let mut base = Mesh::lathe(&[[0.0, 0.0], [0.052, 0.0], [0.052, 0.003], [0.007, 0.007], [0.0055, HINGE.z - 0.012], [0.0, HINGE.z - 0.012]], 56);
+        // a fork at the hinge, and the horn that carries the springs' lower pin
+        base.add(&along_y(0.0035, 0.0125, HINGE));
+        for s in [1.0f32, -1.0] { base.add(&Mesh::prism([[-0.0055, -0.016], [0.0055, -0.016], [0.0055, 0.006], [-0.0055, 0.006]], s * 0.0105 - 0.0015, s * 0.0105 + 0.0015).moved(Quat::ID, HINGE)); }
+        base.add(&along_y(0.0045, 0.012, HINGE - V3::Z * 0.0135));
+        let (a, b) = (v3(0.0, 0.0, -0.0135), HORN);
+        let side = v3(-(b - a).z, 0.0, (b - a).x).unit() * 0.003;
+        base.add(&Mesh::prism([a - side, b - side, b + side, a + side].map(|p| [p.x, p.z]), -0.0025, 0.0025).moved(Quat::ID, HINGE));
+        base.add(&along_y(PIN, 0.0225, HINGE + HORN));
+        self.part(Rigid::driven(V3::ZERO, V3::ZERO, 0.0).shaped(&base), base, DARK);
+        // the arm lies along X from the hinge
+        let mut arm = Mesh::lathe(&[[0.0, 0.0], [0.0045, 0.0], [0.0045, 0.27], [0.0, 0.27]], 32).moved(Quat::turn(V3::Y, PI / 2.0), V3::ZERO);
+        arm.add(&along_y(0.0085, 0.0085, V3::ZERO));
+        arm.add(&along_y(PIN, 0.0225, V3::X * ARM_PIN));
+        arm.add(&Mesh::rounded(V3::ZERO, 0.0075, 20).moved(Quat::ID, V3::X * ARM_PIN));
+        arm.add(&Mesh::lathe(&[[0.0, 0.008], [0.010, 0.006], [0.013, -0.004], [0.034, -0.046], [0.0325, -0.046], [0.0115, -0.005], [0.0, -0.002]], 48).moved(Quat::turn(V3::Y, 0.5), V3::X * 0.272));
+        let arm = self.part(Rigid::driven(HINGE, V3::ZERO, 0.0).shaped(&arm), arm, ORANGE);
+        self.world.rigids[arm].q = Quat::turn(V3::Y, -lamp_angle(0.0, &self.set));
+        debug_assert_eq!(arm, 1);
+        let Some(made) = Measured::read(include_bytes!("../spring.bin")) else { return };
+        let (mesh, _) = spring_mesh();
+        for s in [1.0f32, -1.0] {
+            let ends = spring_ends(lamp_angle(0.0, &self.set), 0.0).map(|(p, q)| { let mut r = Rigid::driven(p + V3::Y * (s * SIDE), V3::ZERO, 0.0).ghost(); r.q = q; self.world.add_part(r) });
+            let (q, at) = { let r = &self.world.rigids[ends[0]]; (r.q, r.pos + r.q.rot(V3::Z * SPRING.1)) };
+            let skin = self.world.add_chain(made.clone(), (q, at), ends.map(Some));
+            // the swivels stand in for the hooks; the parts they hang on are the base and the arm
+            if let Some(c) = self.world.chains.last_mut() { c.loss = 1e-5; c.joined = [Some(0), Some(1)]; }
+            self.skin(skin, &mesh, STEEL);
+        }
     }
 
     /// Flat cloth wings on flapping spars, in a headwind.
@@ -170,6 +215,11 @@ impl Scene {
         }
     }
 
+    /// The vertices of the soft parts, each part's first and last.
+    pub fn soft(&self) -> Vec<std::ops::Range<usize>> {
+        let ends = self.skins.iter().skip(1).map(|s| s.1).chain([self.verts.len()]);
+        self.skins.iter().zip(ends).filter(|((s, _), _)| !matches!(s, Skin::Part { .. })).map(|((_, from), to)| *from..to).collect()
+    }
     pub fn frame(&mut self) {
         let h = 1.0 / 60.0 / self.steps as f32;
         let mut air = V3::ZERO;
@@ -178,7 +228,7 @@ impl Scene {
             self.t += h;
             let (t, set, kind) = (self.t, self.set, self.kind);
             if kind == 2 { self.world.wind = v3(-set[1], 0.0, 0.0); }
-            self.world.step(h, |r| match kind { 0 => drive_arm(r, t, &set), 1 => drive_gripper(r, t, &set), 2 => drive_flyer(r, t, &set), _ => drive_lever(r, t, &set) });
+            self.world.step(h, |r| match kind { 0 => drive_arm(r, t, &set), 1 => drive_gripper(r, t, &set), 2 => drive_flyer(r, t, &set), 3 => drive_lever(r, t, &set), _ => drive_lamp(r, t, &set) });
             air += self.world.air_force;
             if self.free != usize::MAX { pressed += self.world.pressed[self.free]; }
         }
@@ -188,6 +238,7 @@ impl Scene {
         self.stats = match self.rod {
             Some(rod) => [self.world.tightest_bend(rod) * 1e3, (self.world.rod_length(rod) / rod.len - 1.0) * 100.0, 0.0, 0.0],
             None if self.free != usize::MAX => { let p = &self.world.rigids[self.free]; let low = STAND + if self.set[1] > 0.5 { 0.026 } else { 0.027 }; [pressed * share * 0.5, (p.pos.z - low) * 1e3, 0.0, 0.0] }
+            None if self.kind == 4 => { let r = &self.world.rigids; let long = (r[3].pos - r[2].pos).len(); [(long - 2.0 * SPRING.1) * 1e3, self.world.chains.first().map_or(0, |c| c.frames()) as f32, 0.0, 0.0] }
             None if kind_is_boot => { let up = self.world.rigids[2].q.rot(V3::Z).z; [up.clamp(-1.0, 1.0).acos() * 180.0 / PI, self.world.chains.first().map_or(0, |c| c.frames()) as f32, 0.0, 0.0] }
             None => [self.air.x, self.air.z, 0.0, 0.0],
         };
@@ -233,7 +284,7 @@ fn drive_gripper(r: &mut [Rigid], t: f32, set: &[f32; 6]) {
     let t = t % 9.0;
     let shut = ease((t - 0.8) / 1.0) - ease((t - 7.6) / 0.8);
     let up = ease((t - 2.1) / 1.2) - ease((t - 6.0) / 1.3);
-    let reach = if set[1] > 0.5 { 0.023 } else { 0.027 };
+    let reach = match set[1] as u32 { 0 => 0.027, 1 => 0.023, _ => 0.0265 };
     let shake = 0.02 * ((t - 3.4) * 9.0).sin() * (ease((t - 3.4) / 0.3) - ease((t - 5.4) / 0.3));
     let at = v3(shake, 0.0, 0.07 * up);
     r[3].pos = v3(0.0, 0.0, 0.128) + at;
@@ -261,6 +312,45 @@ fn drive_lever(r: &mut [Rigid], t: f32, set: &[f32; 6]) {
     let turn = |x: f32| x * PI / 180.0;
     let lean = Quat::turn(V3::Z, 0.35 * (beat * 0.9).sin() * swing.abs());
     r[2].q = lean.times(Quat::turn(V3::Y, turn(set[0]) * swing)).times(lean.conj()).times(Quat::turn(V3::Z, turn(set[2]) * swing));
+}
+
+/// The lamp's hinge, the lower pin from there, where the arm's pin is along it, how thick the
+/// pins are and how far to the side the springs hang.
+const HINGE: V3 = v3(0.0, 0.0, 0.082);
+const HORN: V3 = v3(-0.030, 0.0, 0.016);
+const ARM_PIN: f32 = 0.118;
+const PIN: f32 = 0.0016;
+const SIDE: f32 = 0.0165;
+/// The spring: its wire, and from its middle to where a pin pulls in its hook, m.
+const SPRING: (f32, f32) = (0.0008, 0.04352);
+/// The spring as it is modeled, relaxed, and how far from its middle a pin pulls.
+pub fn spring_mesh() -> (Mesh, f32) { Mesh::spring(SPRING.0, 0.006, 0.0011, 60, 8) }
+
+/// The arm's angle: it swings, each swing stopping sharply.
+fn lamp_angle(t: f32, set: &[f32; 6]) -> f32 {
+    let beat = (t - 1.6).max(0.0) * 0.6 * set[1];
+    let (n, part) = (beat.floor(), beat.fract());
+    let side = |n: f32| if n <= 0.0 { 0.0 } else if n as i32 % 2 == 1 { 1.0 } else { -1.0 };
+    let swing = side(n) + (side(n + 1.0) - side(n)) * ease(part / 0.35);
+    (45.0 + set[0] * swing) * PI / 180.0
+}
+/// Where a spring's two ends are: the lower on its pin, the upper on its way (`go` from 0 to 1)
+/// from where the relaxed spring has it to the arm's pin. Both look along the spring.
+fn spring_ends(angle: f32, go: f32) -> [(V3, Quat); 2] {
+    let (low, top) = (HINGE + HORN, HINGE + v3(angle.cos(), 0.0, angle.sin()) * ARM_PIN);
+    let way = (top - low).unit();
+    let turned = Quat::turn(V3::Y, -way.z.atan2(way.x)).times(Quat { v: v3(0.5, 0.5, 0.5), w: 0.5 });
+    let start = low - way * PIN;
+    [(start, turned), ((start + way * (2.0 * SPRING.1)).lerp(top + way * PIN, go), turned)]
+}
+fn drive_lamp(r: &mut [Rigid], t: f32, set: &[f32; 6]) {
+    let a = lamp_angle(t, set);
+    r[1].q = Quat::turn(V3::Y, -a);
+    let ends = spring_ends(a, ease((t - 0.4) / 0.9));
+    for (k, s) in [(2, 1.0f32), (4, -1.0)] { for e in 0..2 {
+        r[k + e].pos = ends[e].0 + V3::Y * (s * SIDE);
+        r[k + e].q = ends[e].1;
+    } }
 }
 
 fn drive_flyer(r: &mut [Rigid], t: f32, set: &[f32; 6]) {

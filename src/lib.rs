@@ -22,9 +22,11 @@ mod chain;
 pub mod fine;
 pub mod math;
 pub mod mesh;
+mod shape;
 mod solve;
 pub use math::{v3, Quat, V3};
 pub use mesh::Mesh;
+pub use shape::Solid;
 pub use chain::Chain;
 pub use solve::{Grip, Rigid, Rod, Skin, Tether, World};
 

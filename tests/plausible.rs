@@ -77,3 +77,39 @@ fn a_pinched_ball_is_held_by_friction_alone() {
     println!("ball after 1.5 s: {:.2} mm with friction, {:.0} mm without", held * 1e3, slick * 1e3);
     assert!(held > -0.004 && slick < -0.05);
 }
+
+/// A small spring pulled hard down onto the 1 mm edge of a plate: the wire may not get past it, nor
+/// deep into it, and it comes to rest there.
+#[test]
+fn a_pulled_spring_stays_on_its_side_of_a_thin_edge() {
+    use softcore::fine::{Fine, P3};
+    let wire = 0.8e-3f64;
+    let (mesh, pin) = Mesh::spring(wire as f32, 0.006, 0.0011, 14, 8);
+    let mut normals = vec![];
+    Mesh::normals(&mesh.verts, &mesh.tris, &mut normals);
+    let p = |v: &V3| [v.x as f64, v.y as f64, v.z as f64];
+    let skin: Vec<(P3, P3)> = mesh.verts.iter().zip(&normals).map(|(v, n)| (p(v), p(n))).collect();
+    let top = pin as f64 + wire / 2.0;
+    let near = |p: P3, z: f64| p[0].powi(2) + p[1].powi(2) + (p[2] - z).powi(2) < (1.3 * wire).powi(2);
+    let made = Fine::new(&mesh, 0.27e-3, 200e9, 0.3, 7850.0, |p| if near(p, -top) { 1 } else if near(p, top) { 2 } else { 0 }).measure(12, &skin);
+    let mut w = World::new();
+    // the spring lies along Y, 2 mm clear of the edge, which lies along X
+    let (along, up, edge) = (Quat::turn(V3::X, -std::f32::consts::FRAC_PI_2), V3::Z * 0.0185, 0.01f32);
+    let ends = [-pin, pin].map(|y| { let mut r = Rigid::driven(up + V3::Y * y, V3::ZERO, 0.0).ghost(); r.q = along; w.add_part(r) });
+    let plate = w.add_part(Rigid::driven(V3::ZERO, V3::ZERO, 0.0).shaped(&Mesh::cuboid(v3(0.05, 0.0005, edge))));
+    let chain = w.add_chain(made, (along, up), ends.map(Some));
+    let low = (0..mesh.verts.len()).min_by(|a, b| { let d = |i: usize| (mesh.verts[i] - v3(0.0, 0.0064, 0.0)).len(); d(*a).total_cmp(&d(*b)) }).unwrap();
+    let mut out = vec![];
+    let mut deep = 0.0f32;
+    for f in 0..90 {
+        for i in 0..16 { let s = ((f * 16 + i) as f32 / 480.0).min(1.0); w.step(1.0 / 960.0, |r| for (e, side) in [(0, -1.0f32), (1, 1.0)] { r[ends[e]].pos = up + V3::Y * (side * (pin + 0.006 * s)); }); }
+        out.clear();
+        w.pose(&chain, &mut out);
+        if f == 30 { w.grab = w.handle(&chain, low).map(|g| (g, out[low] - V3::Z * 0.04)); }
+        for p in &out { deep = deep.max(-w.rigids[plate].distance(*p).0); }
+    }
+    // the wire crosses over the plate once a turn, and must still do so above it
+    let under = mesh.tris.iter().flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]).map(|(a, b)| (out[a as usize], out[b as usize])).filter(|(a, b)| a.y * b.y < 0.0).map(|(a, b)| a.z + (b.z - a.z) * a.y / (a.y - b.y)).fold(f32::INFINITY, f32::min);
+    println!("into the plate {:.2} mm at most; the wire crosses {:.2} mm above its edge; moving {:.0} mm/s", deep * 1e3, (under - edge) * 1e3, w.chains[0].speed() * 1e3);
+    assert!(deep < 0.25e-3 && under > edge - 0.1e-3 && under < edge + 5e-3 && w.chains[0].speed() < 0.05);
+}

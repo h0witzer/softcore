@@ -74,6 +74,22 @@ fn main() {
             let m = run("coil", &tube(&q, d / 2.0, 24), e, 0.3, (-0.4e-3, n * p + 0.4e-3), 60);
             println!("  stretch {:.0} N/m, spring formula {:.0}", whole(&m)[2][2], e / 2.6 * d.powi(4) / (8.0 * big.powi(3) * n));
         }
+        "lamp" => {
+            let (d, r, n, e) = (0.8e-3f64, 6e-3f64, 60usize, 200e9);
+            let (mesh, pin) = Mesh::spring(d as f32, r as f32, 1.1e-3, n, 8);
+            let t = Instant::now();
+            let pin = pin as f64 + d / 2.0;
+            let near = |p: [f64; 3], z: f64| p[0].powi(2) + p[1].powi(2) + (p[2] - z).powi(2) < (1.3 * d).powi(2);
+            let size = std::env::args().nth(2).and_then(|a| a.parse().ok()).unwrap_or(0.2) * 1e-3;
+            let fine = Fine::new(&mesh, size, e, 0.3, 7850.0, |p| if near(p, -pin) { 1 } else if near(p, pin) { 2 } else { 0 });
+            for pieces in [40, 80, 240] {
+                let m = fine.measure(pieces, &[]);
+                // ends free to turn: a pull along the line of the pins, and what moves with it
+                println!("lamp: {} cubes of {:.2} mm, {} rounds, {} frames, path {:.0} mm, {:.1} s; {:.2} g", m.cubes, size * 1e3, m.rounds, m.mid.len(), m.path * 1e3, t.elapsed().as_secs_f64(), m.mass.iter().sum::<f64>() * 1e3);
+                for (i, k) in m.stiff.iter().enumerate() { if (0..6).any(|a| !(k[a][a] > 0.0 && k[a][a] < 1e14)) { println!("  joint {i} of {}: {:?}, frame masses {:.2e} {:.2e}", m.stiff.len(), (0..6).map(|a| k[a][a]).collect::<Vec<_>>(), m.mass[i], m.mass[i + 1]); } }
+                println!("  stretch {:.1} N/m, spring formula {:.1} (the turns alone)", whole(&m)[2][2], e / 2.6 * d.powi(4) / (8.0 * (2.0 * r).powi(3) * n as f64));
+            }
+        }
         _ => {
             let m = run("boot", &Mesh::bellows(10.5e-3, 1.6e-3, 2.5e-3, 8, 1.4e-3, 5e-3, 72), 2.5e6, 0.45, (4e-3, 57.2e-3), 36);
             let k = whole(&m);

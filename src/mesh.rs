@@ -56,6 +56,51 @@ impl Mesh {
         } }
         m
     }
+    /// A round wire of radius `r` along `path`, its ends closed.
+    pub fn wire(path: &[V3], r: f32, sides: usize) -> Mesh {
+        let mut m = Mesh::default();
+        // a flat-sided wire with the round one's area, so that it is as stiff
+        let step = std::f32::consts::TAU / sides as f32;
+        let r = r * (step / step.sin()).sqrt();
+        let last = path.len() - 1;
+        let way = |i: usize| (path[(i + 1).min(last)] - path[i.saturating_sub(1)]).unit();
+        let first = way(0);
+        let mut side = first.cross(if first.x.abs() < 0.8 { V3::X } else { V3::Y }).unit();
+        for i in 0..=last {
+            // the ring is carried along the path without turning about it
+            side = Quat::between(way(i.saturating_sub(1)), way(i)).rot(side);
+            let t = way(i);
+            side = (side - t * side.dot(t)).unit();
+            let up = t.cross(side);
+            for k in 0..sides { let (s, c) = (std::f32::consts::TAU * k as f32 / sides as f32).sin_cos(); m.verts.push(path[i] + (side * c + up * s) * r); }
+        }
+        let n = sides as u32;
+        for i in 0..last as u32 { for k in 0..n { let (a, b) = (i * n + k, i * n + (k + 1) % n); m.tris.extend([[a, b, b + n], [a, b + n, a + n]]); } }
+        for (ring, out) in [(0, false), (last as u32 * n, true)] {
+            let c = m.verts.len() as u32;
+            m.verts.push(path[if out { last } else { 0 }]);
+            for k in 0..n { let v = m.verts[(ring + k) as usize]; m.verts.push(v); }
+            for k in 0..n { let (a, b) = (c + 1 + k, c + 1 + (k + 1) % n); m.tris.push(if out { [c, a, b] } else { [c, b, a] }); }
+        }
+        m
+    }
+    /// A pulling spring along Z, its middle at the origin: `turns` turns of `wire` thick wire on
+    /// a circle of radius `r`, `pitch` apart, with a hook at each end. Also gives how far from
+    /// the middle the pins sit in the hooks.
+    pub fn spring(wire: f32, r: f32, pitch: f32, turns: usize, sides: usize) -> (Mesh, f32) {
+        use std::f32::consts::{PI, TAU};
+        let (half, loop_r) = (pitch * turns as f32 / 2.0, r * 0.75);
+        let top = half + loop_r + 2.4 * wire;
+        // from the end of the coil up into a loop over the middle
+        let (a, d) = (v3(r, 0.0, half), v3(0.0, loop_r, top));
+        let (b, c) = (a + v3(0.0, r * 0.9, pitch * 0.15), d - V3::Z * (loop_r * 0.7));
+        let mut hook: Vec<V3> = (1..=10).map(|i| { let t = i as f32 / 10.0; let u = 1.0 - t; a * (u * u * u) + b * (3.0 * u * u * t) + c * (3.0 * u * t * t) + d * (t * t * t) }).collect();
+        hook.extend((1..=18).map(|i| { let (s, k) = (1.42 * PI * i as f32 / 18.0).sin_cos(); v3(0.0, loop_r * k, top + loop_r * s) }));
+        let mut path: Vec<V3> = hook.iter().rev().map(|p| v3(p.x, -p.y, -p.z)).collect();
+        path.extend((0..=turns * 20).map(|i| { let (s, c) = (TAU * i as f32 / 20.0).sin_cos(); v3(r * c, r * s, pitch * i as f32 / 20.0 - half) }));
+        path.extend(hook);
+        (Mesh::wire(&path, wire / 2.0, sides), top + loop_r - wire / 2.0)
+    }
     /// A rubber boot: `folds` folds of parallel walls `deep` long joined by round tips of radius
     /// `tip` (both on the middle of the wall) from radius `r` outwards, a collar at each end.
     #[allow(clippy::too_many_arguments)]
@@ -87,6 +132,8 @@ impl Mesh {
         let mut m = Mesh::default();
         for i in 0..=n {
             let (sa, ca) = (std::f32::consts::PI * (i as f32 / n as f32 - 0.5)).sin_cos();
+            // never below nothing at the poles, where it would swap the corners
+            let ca = ca.max(1e-6);
             for j in 0..=2 * n {
                 let (sb, cb) = (std::f32::consts::PI * (j as f32 + 0.001) / n as f32).sin_cos();
                 let d = v3(ca * cb, ca * sb, sa);
@@ -94,8 +141,19 @@ impl Mesh {
                 m.verts.push(d * r + v3(side(d.x, half.x), side(d.y, half.y), side(d.z, half.z)));
             }
         }
+        if half.x > 0.0 && half.y > 0.0 {
+            // the flat top and bottom, which the rounded part leaves open
+            for s in [1.0f32, -1.0] {
+                let (x, y, z) = (half.x, half.y * s, s * (half.z + r));
+                m.quad([v3(-x, -y, z), v3(x, -y, z), v3(x, y, z), v3(-x, y, z)]);
+            }
+            m.verts.rotate_right(8);
+            let w = (n + 1) * (2 * n + 1);
+            for t in &mut m.tris { for i in t { *i = (*i + 8 - w as u32) % 8; } }
+        }
+        let first = m.verts.len() as u32 - ((n + 1) * (2 * n + 1)) as u32;
         let w = 2 * n as u32 + 1;
-        for i in 0..n as u32 { for j in 0..w - 1 { let a = i * w + j; m.tris.extend([[a, a + 1, a + w + 1], [a, a + w + 1, a + w]]); } }
+        for i in 0..n as u32 { for j in 0..w - 1 { let a = first + i * w + j; m.tris.extend([[a, a + 1, a + w + 1], [a, a + w + 1, a + w]]); } }
         m
     }
     /// Splits edges until none is longer than `h`: a flat CAD face has two triangles, too few

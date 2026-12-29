@@ -86,6 +86,42 @@ fn volume(mesh: &Mesh) -> f64 { corners(mesh).map(|[a, b, c]| dot(a, cross(sub(b
 /// Volume over surface.
 fn thickness(mesh: &Mesh) -> f64 { let area: f64 = corners(mesh).map(|[a, b, c]| { let n = cross(sub(b, a), sub(c, a)); dot(n, n).sqrt() / 2.0 }).sum(); volume(mesh) / area.max(1e-12) }
 
+/// A point that follows the part: its joint, its share of the far frame, where it was modeled, and
+/// how it moves on top of the frames for each unit of the joint's force and moment.
+pub type Vert = (u32, f64, P3, Six);
+/// A point of the skin: three of its vertices and the share of each.
+pub type Feel = ([u32; 3], [f64; 3]);
+/// Points all over the skin, not only at its corners, `apart` from each other at most, or more
+/// where there would be over `most` of them.
+fn spread(skin: &[(P3, P3)], tris: &[[u32; 3]], mut apart: f64, most: usize) -> Vec<Feel> {
+    loop {
+        let mut some: Vec<Feel> = vec![];
+        let mut near: HashMap<[i32; 3], Vec<(P3, P3)>> = HashMap::new();
+        // left out: what lies within half of `apart` of another on the same side of the wall
+        let mut free = |p: P3, n: P3| {
+            let k = p.map(|a| (a / (0.5 * apart)).floor() as i32);
+            let taken = (0..27).any(|d| near.get(&[k[0] + d / 9 - 1, k[1] + d / 3 % 3 - 1, k[2] + d % 3 - 1]).is_some_and(|some| some.iter().any(|(q, m)| { let r = sub(p, *q); dot(r, r) < 0.25 * apart * apart && dot(n, *m) >= 0.8 * dot(n, n) })));
+            if !taken { near.entry(k).or_default().push((p, n)); }
+            !taken
+        };
+        for (i, (p, n)) in skin.iter().enumerate() { if free(*p, *n) { some.push(([i as u32; 3], [1.0, 0.0, 0.0])); } }
+        for t in tris {
+            let [a, b, c] = t.map(|i| skin[i as usize]);
+            let long = [sub(b.0, a.0), sub(c.0, b.0), sub(a.0, c.0)].map(|e| dot(e, e).sqrt()).into_iter().fold(0.0, f64::max);
+            let n = (long / apart).ceil() as usize;
+            for i in 0..=n { for j in 0..=n - i {
+                let w = [i, j, n - i - j].map(|k| k as f64 / n.max(1) as f64);
+                let mix = |f: fn(&(P3, P3)) -> P3| add(add(mul(f(&a), w[0]), mul(f(&b), w[1])), mul(f(&c), w[2]));
+                let out = mix(|v| v.1);
+                if free(mix(|v| v.0), mul(out, 1.0 / dot(out, out).sqrt().max(1e-9))) { some.push((*t, w)); }
+            } }
+            if some.len() > most { break; }
+        }
+        if some.len() <= most { return some; }
+        apart *= 1.15;
+    }
+}
+
 /// The part as filled cubes. Corners are shared only through a common face, so walls that come
 /// close and do not join stay apart.
 pub struct Fine {
@@ -94,15 +130,20 @@ pub struct Fine {
     pub k: [[f64; 24]; 24], pub young: f64,
     /// Twice the volume over the surface: a thin part's wall.
     pub wall: f64,
+    /// The mesh it fills: its triangles and how many vertices.
+    tris: Vec<[u32; 3]>, corners: usize,
     /// Which end holds each node (1 the first, 2 the second, 0 neither), and how far along the
     /// material it is: 0 at the first end, 1 at the other.
     pub end: Vec<u8>, pub along: Vec<f64>, pub path: f64,
     mass: Vec<f64>,
-    at: HashMap<[i32; 3], u32>, low: P3, keys: Vec<[i32; 3]>,
+    /// The cubes at each place, first and count; each cube's place, the middle of its material
+    /// (both counted in cubes), and which cubes are joined, along which direction.
+    at: HashMap<[i32; 3], (u32, u32)>, low: P3, keys: Vec<[i32; 3]>, middle: Vec<P3>, links: Vec<(u32, u32, usize)>,
     /// Shares of the work: runs of cubes and the corners they reach.
     parts: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>,
 }
 
+#[derive(Clone)]
 /// The way through the material as frames: what a live part is run with.
 pub struct Measured {
     /// Each frame's middle, mass, and turning inertia about its middle. The first is the held end;
@@ -110,22 +151,45 @@ pub struct Measured {
     pub mid: Vec<P3>, pub mass: Vec<f64>, pub inertia: Vec<[[f64; 3]; 3]>, pub far_held: bool,
     /// Between neighbours: where they are compared, and the 6 x 6 stiffness (move, turn).
     pub joint: Vec<P3>, pub stiff: Vec<M6>,
-    /// For each vertex asked for: its joint, its share of the far frame, and how it moves on top
-    /// of the frames for each unit of the joint's force and moment.
-    pub verts: Vec<(u32, f64, P3, Six)>,
+    /// The vertices asked for.
+    pub verts: Vec<Vert>,
     /// Walls that face each other across a gap: a vertex of each and the way from the first to
     /// the second.
     pub facing: Vec<(u32, u32, P3)>,
+    /// The mesh between the vertices, and points spread evenly over it, for touching other parts.
+    pub tris: Vec<[u32; 3]>, pub feel: Vec<Feel>,
     /// The part's stiffness, Pa, and how thick it is on the whole, m.
     pub young: f64, pub wall: f64,
     pub rounds: usize, pub cubes: usize, pub path: f64,
 }
 
 impl Measured {
+    fn spread(&mut self) {
+        let mut skin: Vec<(P3, P3)> = self.verts.iter().map(|v| (v.2, [0.0; 3])).collect();
+        for t in &self.tris {
+            let [a, b, c] = t.map(|i| self.verts[i as usize].2);
+            let n = cross(sub(b, a), sub(c, a));
+            for i in t { skin[*i as usize].1 = add(skin[*i as usize].1, n); }
+        }
+        for (_, n) in &mut skin { *n = mul(*n, 1.0 / dot(*n, *n).sqrt().max(1e-30)); }
+        self.feel = spread(&skin, &self.tris, 1.2 * self.wall, 32000);
+    }
+    /// A point of the skin as one that follows the part: between its three vertices.
+    pub(crate) fn felt(&self, (v, w): &Feel) -> Vert {
+        let some = v.map(|v| &self.verts[v as usize]);
+        let way = (0..3).map(|k| w[k] * (some[k].0 as f64 + some[k].1)).sum::<f64>();
+        let j = (way.max(0.0) as u32).min(self.joint.len() as u32 - 1);
+        // the vertices of its own joint say how it flexes, all three where none is
+        let own = |k: usize| if some.iter().zip(w).any(|(s, w)| s.0 == j && *w > 0.0) && some[k].0 != j { 0.0 } else { w[k] };
+        let all = own(0) + own(1) + own(2);
+        let mut d = [[0.0; 6]; 3];
+        for k in 0..3 { for a in 0..3 { for l in 0..6 { d[a][l] += own(k) / all * some[k].3[a][l]; } } }
+        (j, (way - j as f64).clamp(0.0, 1.0), std::array::from_fn(|a| (0..3).map(|k| w[k] * some[k].2[a]).sum()), d)
+    }
     /// The measurement as bytes, so that a part is measured once and read back after.
     pub fn save(&self) -> Vec<u8> {
         let mut o = vec![];
-        for n in [self.mid.len(), self.verts.len(), usize::from(self.far_held), self.rounds, self.cubes, self.facing.len()] { o.extend((n as u32).to_le_bytes()); }
+        for n in [self.mid.len(), self.verts.len(), usize::from(self.far_held), self.rounds, self.cubes, self.facing.len(), self.tris.len()] { o.extend((n as u32).to_le_bytes()); }
         let mut put = |v: f64| o.extend((v as f32).to_le_bytes());
         put(self.path);
         put(self.young);
@@ -134,22 +198,25 @@ impl Measured {
         for i in 0..self.joint.len() { self.joint[i].iter().chain(self.stiff[i].iter().flatten()).for_each(|v| put(*v)); }
         for (j, s, p, d) in &self.verts { put(*j as f64); put(*s); p.iter().chain(d.iter().flatten()).for_each(|v| put(*v)); }
         for (a, b, n) in &self.facing { put(*a as f64); put(*b as f64); n.iter().for_each(|v| put(*v)); }
+        for v in self.tris.iter().flatten() { put(*v as f64); }
         o
     }
     /// What [`Measured::save`] wrote; nothing if the bytes are not that.
     pub fn read(bytes: &[u8]) -> Option<Measured> {
         let mut words = bytes.as_chunks::<4>().0.iter().copied();
-        let mut head = [0usize; 6];
+        let mut head = [0usize; 7];
         for h in &mut head { *h = u32::from_le_bytes(words.next()?) as usize; }
         let mut all = words.map(|w| f32::from_le_bytes(w) as f64);
         let mut get = || all.next();
         fn some<const N: usize>(get: &mut impl FnMut() -> Option<f64>) -> Option<[f64; N]> { let mut a = [0.0; N]; for v in &mut a { *v = get()?; } Some(a) }
-        let [n, verts, held, rounds, cubes, facing] = head;
-        let mut m = Measured { mid: vec![], mass: vec![], inertia: vec![], far_held: held == 1, joint: vec![], stiff: vec![], verts: vec![], facing: vec![], rounds, cubes, path: get()?, young: get()?, wall: get()? };
+        let [n, verts, held, rounds, cubes, facing, tris] = head;
+        let mut m = Measured { mid: vec![], mass: vec![], inertia: vec![], far_held: held == 1, joint: vec![], stiff: vec![], verts: vec![], facing: vec![], tris: vec![], feel: vec![], rounds, cubes, path: get()?, young: get()?, wall: get()? };
         for _ in 0..n { m.mid.push(some(&mut get)?); m.mass.push(get()?); m.inertia.push([some(&mut get)?, some(&mut get)?, some(&mut get)?]); }
         for _ in 1..n { m.joint.push(some(&mut get)?); let mut k = [[0.0; 6]; 6]; for r in &mut k { *r = some(&mut get)?; } m.stiff.push(k); }
         for _ in 0..verts { m.verts.push((get()? as u32, get()?, some(&mut get)?, [some(&mut get)?, some(&mut get)?, some(&mut get)?])); }
         for _ in 0..facing { m.facing.push((get()? as u32, get()? as u32, some(&mut get)?)); }
+        for _ in 0..tris { m.tris.push(some::<3>(&mut get)?.map(|v| v as u32)); }
+        m.spread();
         Some(m)
     }
 }
@@ -183,36 +250,87 @@ impl Fine {
                 }
             } }
         }
-        let mut full: HashMap<[i32; 3], f64> = HashMap::new();
+        // each line's runs of material cut up by the cubes: bits, by cube
+        struct Bit { line: [i32; 2], lo: f64, hi: f64, own: u32 }
+        let mut bits: Vec<Bit> = vec![];
+        let mut inside: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
+        let mut above: Vec<(u32, u32)> = vec![];
         for (c, cut) in cuts.iter_mut().enumerate() {
             cut.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let (i, j) = ((c % w / 2) as i32, (c / w / 2) as i32);
-            let mut deep = 0;
-            for p in 0..cut.len() {
-                deep += cut[p].1;
-                if deep <= 0 || p + 1 == cut.len() { continue; }
-                let (a, b) = ((cut[p].0 - low[2]) / size, (cut[p + 1].0 - low[2]) / size);
-                for k in a.floor() as i32..=b.floor() as i32 {
-                    let part = b.min(k as f64 + 1.0) - a.max(k as f64);
-                    if part > 0.0 { *full.entry([i, j, k]).or_default() += part / 4.0; }
-                }
-            }
-        }
-        let mut keys: Vec<[i32; 3]> = full.iter().filter(|(_, f)| **f > 0.12).map(|(k, _)| *k).collect();
-        keys.sort_unstable();
-        let at: HashMap<[i32; 3], u32> = keys.iter().enumerate().map(|(i, k)| (*k, i as u32)).collect();
-        // join corners across shared faces
-        let mut root: Vec<u32> = (0..keys.len() as u32 * 8).collect();
-        fn top(r: &mut [u32], mut a: u32) -> u32 { while r[a as usize] != a { r[a as usize] = r[r[a as usize] as usize]; a = r[a as usize]; } a }
-        for (i, k) in keys.iter().enumerate() {
-            for (d, bit) in [(0usize, 4u32), (1, 2), (2, 1)] {
-                let mut o = *k; o[d] += 1;
-                if let Some(&j) = at.get(&o) {
-                    for c in (0..8u32).filter(|c| c & bit != 0) {
-                        let (a, b) = (top(&mut root, i as u32 * 8 + c), top(&mut root, j * 8 + (c ^ bit)));
-                        root[a.max(b) as usize] = a.min(b);
+            let line = [(c % w) as i32, (c / w) as i32];
+            let (mut deep, mut from) = (0, 0.0);
+            for &(z, way) in cut.iter() {
+                let z = (z - low[2]) / size;
+                if deep <= 0 && deep + way > 0 { from = z; }
+                if deep > 0 && deep + way <= 0 {
+                    let mut last = None;
+                    for k in from.floor() as i32..=z.floor() as i32 {
+                        let (lo, hi) = (from.max(k as f64), z.min(k as f64 + 1.0));
+                        if hi <= lo { continue; }
+                        let b = bits.len() as u32;
+                        if let Some(a) = last { above.push((a, b)); }
+                        last = Some(b);
+                        bits.push(Bit { line, lo, hi, own: u32::MAX });
+                        inside.entry([line[0] / 2, line[1] / 2, k]).or_default().push(b);
                     }
                 }
+                deep += way;
+            }
+        }
+        // bits side by side that overlap in height are one piece of material; a cube has one copy
+        // for each piece in it, so walls stay apart even where one cube holds two of them
+        fn top(r: &mut [u32], mut a: u32) -> u32 { while r[a as usize] != a { r[a as usize] = r[r[a as usize] as usize]; a = r[a as usize]; } a }
+        let meet = |a: &Bit, b: &Bit| (a.line[0] - b.line[0]).abs() + (a.line[1] - b.line[1]).abs() == 1 && a.hi.min(b.hi) - a.lo.max(b.lo) > 0.02;
+        let mut order: Vec<[i32; 3]> = inside.keys().copied().collect();
+        order.sort_unstable();
+        let mut piece: Vec<u32> = (0..bits.len() as u32).collect();
+        for k in &order { let b = &inside[k]; for (q, &x) in b.iter().enumerate() { for &y in &b[..q] { if meet(&bits[x as usize], &bits[y as usize]) { let (x, y) = (top(&mut piece, x), top(&mut piece, y)); piece[x as usize] = y; } } } }
+        let (mut keys, mut fill, mut middle) = (vec![], vec![], vec![]);
+        for k in &order {
+            let mut own: Vec<(u32, f64, P3)> = vec![];
+            for &b in &inside[k] {
+                let (r, v) = (top(&mut piece, b), &bits[b as usize]);
+                let long = v.hi - v.lo;
+                let at = mul([(v.line[0] as f64 + 0.5) / 2.0, (v.line[1] as f64 + 0.5) / 2.0, (v.lo + v.hi) / 2.0], long);
+                match own.iter_mut().find(|o| o.0 == r) { Some(o) => { o.1 += long; o.2 = add(o.2, at); } None => own.push((r, long, at)) }
+            }
+            for &(r, long, at) in &own {
+                if long / 4.0 <= 0.12 { continue; }
+                for &b in &inside[k] { if top(&mut piece, b) == r { bits[b as usize].own = keys.len() as u32; } }
+                keys.push(*k); fill.push((long / 4.0).min(1.0)); middle.push(mul(at, 1.0 / long));
+            }
+        }
+        // cubes are joined where material goes through the face between them
+        let mut links: Vec<(u32, u32, usize)> = above.iter().map(|(a, b)| (bits[*a as usize].own, bits[*b as usize].own, 2)).collect();
+        for k in &order { for d in 0..2 {
+            let mut o = *k; o[d] += 1;
+            if let Some(other) = inside.get(&o) { for &x in &inside[k] { for &y in other { if meet(&bits[x as usize], &bits[y as usize]) { links.push((bits[x as usize].own, bits[y as usize].own, d)); } } } }
+        } }
+        links.retain(|l| l.0 != u32::MAX && l.1 != u32::MAX);
+        links.sort_unstable();
+        links.dedup();
+        // crumbs that hang on nothing go
+        let mut body: Vec<u32> = (0..keys.len() as u32).collect();
+        for l in &links { let (a, b) = (top(&mut body, l.0), top(&mut body, l.1)); body[a.max(b) as usize] = a.min(b); }
+        let mut much: HashMap<u32, f64> = HashMap::new();
+        let tops: Vec<u32> = (0..keys.len() as u32).map(|i| top(&mut body, i)).collect();
+        for (t, f) in tops.iter().zip(&fill) { *much.entry(*t).or_default() += f; }
+        let main = much.iter().max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0))).map_or(0, |m| *m.0);
+        let mut new = vec![u32::MAX; keys.len()];
+        let mut left = 0;
+        for i in 0..keys.len() { if tops[i] == main { new[i] = left; keys[left as usize] = keys[i]; fill[left as usize] = fill[i]; middle[left as usize] = middle[i]; left += 1; } }
+        keys.truncate(left as usize); fill.truncate(left as usize); middle.truncate(left as usize);
+        links.retain(|l| new[l.0 as usize] != u32::MAX);
+        for l in &mut links { *l = (new[l.0 as usize], new[l.1 as usize], l.2); }
+        let mut at: HashMap<[i32; 3], (u32, u32)> = HashMap::new();
+        for (i, k) in keys.iter().enumerate() { at.entry(*k).or_insert((i as u32, 0)).1 += 1; }
+        // join corners across shared faces
+        let mut root: Vec<u32> = (0..keys.len() as u32 * 8).collect();
+        for &(i, j, d) in &links {
+            let bit = 4u32 >> d;
+            for c in (0..8u32).filter(|c| c & bit != 0) {
+                let (a, b) = (top(&mut root, i * 8 + c), top(&mut root, j * 8 + (c ^ bit)));
+                root[a.max(b) as usize] = a.min(b);
             }
         }
         let (mut name, mut nodes) = (vec![u32::MAX; root.len()], vec![]);
@@ -227,11 +345,10 @@ impl Fine {
                 name[r]
             }));
         }
-        let fill: Vec<f64> = keys.iter().map(|k| full[k].min(1.0)).collect();
         let mut mass = vec![0.0; nodes.len()];
         for (c, f) in cubes.iter().zip(&fill) { for &i in c { mass[i as usize] += density * f * size.powi(3) / 8.0; } }
         let end = nodes.iter().map(|p| held(*p)).collect();
-        let mut me = Fine { size, nodes, cubes, fill, k: cube(nu), young, wall: 2.0 * thickness(mesh), end, along: vec![], path: 0.0, mass, at, low, keys, parts: vec![] };
+        let mut me = Fine { size, nodes, cubes, fill, k: cube(nu), young, wall: 2.0 * thickness(mesh), tris: mesh.tris.clone(), corners: mesh.verts.len(), end, along: vec![], path: 0.0, mass, at, low, keys, middle, links, parts: vec![] };
         me.share();
         me.follow();
         me
@@ -404,34 +521,51 @@ impl Fine {
         let mut g = gather(&u, true);
         for (g, s) in g.iter_mut().zip(&fit) { for l in 0..L { let v = solve6(s, std::array::from_fn(|a| g[a][l])); for a in 0..6 { g[a][l] = v[a]; } } }
         g[0] = [[0.0; L]; 6];
+        // Each joint's middle, and the end loads as a unit force and moment there: the force at
+        // the end with the moment that cancels its lever.
+        let at_joint = |i: usize| -> ([[f64; 6]; 6], P3, P3) {
+            let at = mul(add(mid[i], mid[i + 1]), 0.5);
+            let arm = sub(mid[last], at);
+            (std::array::from_fn(|l| { let mut e = [0.0; 6]; e[l] = 1.0; if l < 3 { let b = cross(arm, [e[0], e[1], e[2]]); for q in 0..3 { e[q + 3] = -b[q]; } } e }), at, arm)
+        };
+        let places: Vec<_> = (0..bins - 1).map(at_joint).collect();
         // how much each joint gives, from the work its slice of the part takes: that is never
         // below nothing, however stiff the slice is beside the rest
         let mut held_in = vec![[[0.0; 6]; 6]; bins - 1];
         for (c, f) in self.cubes.iter().zip(&self.fill) {
             let s = c.iter().map(|i| self.along[*i as usize]).sum::<f64>() / 8.0;
-            let o = &mut held_in[way.partition_point(|w| *w <= s).clamp(1, bins - 1) - 1];
-            let g = c.map(|i| &u[i as usize]);
+            let i = way.partition_point(|w| *w <= s).clamp(1, bins - 1) - 1;
+            let to = &places[i].0;
+            // the cube's own moves for those loads, less its move and turn as a whole: far along a
+            // slack part those are large, and rounding in them would hide the strain
+            let mut g = [[0.0; L]; 24];
+            for a in 0..8 { let v = &u[c[a] as usize]; for d in 0..3 { for l in 0..L { g[3 * a + d][l] = (0..L).map(|q| to[l][q] * v[d][q]).sum(); } } }
+            let corner = |a: usize| [(a >> 2) & 1, (a >> 1) & 1, a & 1].map(|b| b as f64 - 0.5);
+            for l in 0..L {
+                let v = |a: usize| [g[3 * a][l], g[3 * a + 1][l], g[3 * a + 2][l]];
+                let whole = mul((0..8).fold([0.0; 3], |s, a| add(s, v(a))), 0.125);
+                let spin = mul((0..8).fold([0.0; 3], |s, a| add(s, cross(corner(a), sub(v(a), whole)))), 0.25);
+                for a in 0..8 { let r = add(whole, cross(spin, corner(a))); for d in 0..3 { g[3 * a + d][l] -= r[d]; } }
+            }
+            let o = &mut held_in[i];
             for (r, row) in self.k.iter().enumerate() {
                 let mut sum = [0.0; L];
-                for a in 0..8 { for i in 0..3 { for l in 0..L { sum[l] += row[3 * a + i] * g[a][i][l]; } } }
-                for a in 0..L { let v = g[r / 3][r % 3][a] * self.young * self.size * f; for b in 0..L { o[a][b] += v * sum[b]; } }
+                for (k, g) in row.iter().zip(&g) { for l in 0..L { sum[l] += k * g[l]; } }
+                for a in 0..L { let v = g[r][a] * self.young * self.size * f; for b in 0..L { o[a][b] += v * sum[b]; } }
             }
         }
         let (mut joint, mut stiff, mut loads) = (vec![], vec![], vec![]);
         for i in 0..bins - 1 {
-            let at = mul(add(mid[i], mid[i + 1]), 0.5);
-            let arm = sub(mid[last], at);
-            // the same loads as a unit force and moment at the joint: undo the lever arm
-            let to: [[f64; 6]; 6] = std::array::from_fn(|l| { let mut e = [0.0; 6]; e[l] = 1.0; if l < 3 { let b = cross(arm, [e[0], e[1], e[2]]); for q in 0..3 { e[q + 3] = -b[q]; } } e });
-            let mut even = [[0.0; 6]; 6];
-            for a in 0..6 { for b in 0..6 { for c in 0..6 { for d in 0..6 { even[a][b] += to[a][c] * held_in[i][c][d] * to[b][d]; } } } }
+            let (_, at, arm) = places[i];
+            let mut even = held_in[i];
+            for a in 0..6 { for b in 0..a { let v = 0.5 * (even[a][b] + even[b][a]); even[a][b] = v; even[b][a] = v; } }
             let s = chol6(&even);
             let mut k = [[0.0; 6]; 6];
             for l in 0..6 { let mut e = [0.0; 6]; e[l] = 1.0; let v = solve6(&s, e); for a in 0..6 { k[a][l] = v[a]; } }
             joint.push(at); stiff.push(k); loads.push(arm);
         }
         // each vertex: its place between two frames and what the wall does on top of that
-        let verts: Vec<(u32, f64, P3, Six)> = skin.iter().map(|(v, out)| {
+        let verts: Vec<Vert> = skin.iter().map(|(v, out)| {
             let inside = sub(*v, mul(*out, 0.5 * self.size));
             let Some(c) = self.nearest(inside) else { return (0, 0.0, *v, [[0.0; L]; 3]) };
             let base = self.nodes[self.cubes[c][0] as usize];
@@ -456,13 +590,16 @@ impl Fine {
             }
             (j as u32, q, *v, d)
         }).collect();
-        let facing = self.facing(skin, &verts);
-        Measured { mid, mass, inertia, far_held, joint, stiff, verts, facing, young: self.young, wall: self.wall, rounds, cubes: self.cubes.len(), path: self.path }
+        let facing = self.facing(skin, &verts, self.path / m as f64);
+        let tris = if skin.len() == self.corners { self.tris.clone() } else { vec![] };
+        let mut made = Measured { mid, mass, inertia, far_held, joint, stiff, verts, facing, tris, feel: vec![], young: self.young, wall: self.wall, rounds, cubes: self.cubes.len(), path: self.path };
+        made.spread();
+        made
     }
 
     /// Vertices whose walls look at each other across a gap and lie apart along the part: a fold
     /// and the next. Thinned to a couple of hundred, spread evenly.
-    fn facing(&self, skin: &[(P3, P3)], verts: &[(u32, f64, P3, Six)]) -> Vec<(u32, u32, P3)> {
+    fn facing(&self, skin: &[(P3, P3)], verts: &[Vert], piece: f64) -> Vec<(u32, u32, P3)> {
         let key = |p: P3, s: f64| p.map(|a| (a / s).floor() as i32);
         let cell = 2.0 * self.size;
         let mut near: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
@@ -483,14 +620,17 @@ impl Fine {
                 }
             }
             if let (_, Some(j)) = best {
-                if (verts[i].0 as i64) + 2 <= verts[j as usize].0 as i64 { found.push((i as u32, j, sub(*out, skin[j as usize].1))); }
+                // far apart along the material, close across the gap
+                let way = |v: usize| verts[v].0 as f64 + verts[v].1;
+                let r = sub(skin[j as usize].0, *p);
+                if (way(j as usize) - way(i)) * piece > 3.0 * dot(r, r).sqrt() { found.push((i as u32, j, sub(*out, skin[j as usize].1))); }
             }
         }
         let mut apart = cell;
         loop {
             let mut taken = std::collections::HashSet::new();
             let some: Vec<_> = found.iter().filter(|(i, _, _)| taken.insert((key(skin[*i as usize].0, apart), verts[*i as usize].0))).map(|(i, j, n)| (*i, *j, mul(*n, 1.0 / dot(*n, *n).sqrt()))).collect();
-            if some.len() <= 240 { return some; }
+            if some.len() <= 400 { return some; }
             apart *= 1.2;
         }
     }
@@ -502,10 +642,11 @@ impl Fine {
         let mut best = (f64::INFINITY, None);
         for d in 0..125 {
             let o = [k[0] + d / 25 - 2, k[1] + d / 5 % 5 - 2, k[2] + d % 5 - 2];
-            if let Some(&i) = self.at.get(&o) {
-                let r: f64 = (0..3).map(|a| (o[a] as f64 + 0.5 - q[a]).powi(2)).sum();
-                if r < best.0 { best = (r, Some(i as usize)); }
-            }
+            if let Some(&(from, count)) = self.at.get(&o) { for i in from as usize..(from + count) as usize {
+                // of two pieces in one cube, the one whose material is nearer
+                let r: f64 = (0..3).map(|a| (o[a] as f64 + 0.5 - q[a]).powi(2) + 0.01 * (self.middle[i][a] - q[a]).powi(2)).sum();
+                if r < best.0 { best = (r, Some(i)); }
+            } }
         }
         best.1
     }
@@ -561,12 +702,9 @@ impl Cage {
         // the pieces of material inside each block
         let mut piece: Vec<u32> = (0..n as u32).collect();
         let mut over = vec![];
-        for (i, k) in f.keys.iter().enumerate() { for d in 0..3 {
-            let mut o = *k; o[d] += 1;
-            if let Some(&j) = f.at.get(&o) {
-                if block(k) == block(&o) { let (a, b) = (top(&mut piece, i as u32), top(&mut piece, j)); piece[a.max(b) as usize] = a.min(b); } else { over.push((i as u32, j, d)); }
-            }
-        } }
+        for &(i, j, d) in &f.links {
+            if block(&f.keys[i as usize]) == block(&f.keys[j as usize]) { let (a, b) = (top(&mut piece, i), top(&mut piece, j)); piece[a.max(b) as usize] = a.min(b); } else { over.push((i, j, d)); }
+        }
         let piece: Vec<u32> = (0..n as u32).map(|i| top(&mut piece, i)).collect();
         let mut root: Vec<u32> = (0..n as u32 * 8).collect();
         for (i, j, d) in over {

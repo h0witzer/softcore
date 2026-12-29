@@ -59,8 +59,11 @@ whether a body is a solid or a surface.
 |---|---|
 | Rigid | nothing: the face is clamped |
 | Revolute | turn about the joint's axis (a swivel fitting) |
-| Ball | turn any way (a spring hook on a pin) |
+| Ball | follow the line between the part's two ends (a spring hook on a pin) |
 | any other | refused in the first version, with the reason |
+
+A spring's hook is not worked out as it swings on its pin. Both ends are held, and each points along the
+line from one pin to the other.
 
 One joint **places** the part: it says where the straight body sits. SolidCraft records which one when
 the part is marked Soft or gets its first joint. The component's Soft settings show it as **Placed
@@ -166,10 +169,34 @@ Checked on 2026-12-29:
 |---|---|---|
 | Round bar, 6 mm | stretch, sideways, twist against paper | within 1 %, 1 %, 2.5 % |
 | Coil, 2 mm wire, 5 turns | stretch against the spring formula | within 4 % |
-| Boot, 1.4 mm wall, 8 folds, bent 45° | every one of 35,576 cubes solved in the bent state | points 0.09 mm apart typically, 0.48 mm at worst; end force 20 to 26 % too high |
+| Lamp spring, 0.8 mm wire, 60 turns, 87 mm between pins | pull while live, against the spring formula | 5 % too stiff at 5 mm; 11 % with coarser cubes |
+| The same, plucked while 40 mm longer | beats a second | 26; a plain string would give 18, and a coil's own stiffness adds to that |
+| Boot, 1.4 mm wall, 8 folds, bent 45° | every one of 35,557 cubes solved in the bent state | points 0.05 mm apart typically, 0.24 mm at worst; end force 15 to 17 % too high |
 
 The stiffness itself depends on how fine the cubes are. For the boot, the stretch stiffness is 203 N/m
 with 0.84 mm cubes, 163 with 0.63 mm and 145 with 0.46 mm.
+
+### How soft parts touch stiff ones
+
+A soft part touches the stiff part's own mesh, holes and sharp edges included. The distance to it is
+exact to the triangle.
+
+- Points that feel the stiff part are spread over the whole soft surface, closer together than the wire
+  or wall is thick. A thin edge cannot slip between two of them.
+- Contact is measured from where a step starts. A light coil pulled hard can go 3 mm in one step, and
+  it is stopped on the side it came from.
+- Every point that would end up inside is pushed out. The pushes are solved together with the part, so
+  they do not fight its stiffness.
+- Friction holds a soft part where it lies, up to what the push allows.
+
+Checked on 2026-12-29:
+
+| Case | Deepest into the stiff part |
+|---|---|
+| Lamp spring pulled 4, 20 and 60 mm across a 9 mm bar | 0.11 mm, never past it |
+| The same across the edge of a 1 mm plate | 0.04 mm, never past it |
+| Hose, boot at 45° and 60° | 0.02 mm |
+| Gripper on a ball, a vase and a sharp-edged block | 0.13, 0.06 and 0.26 mm |
 
 A chunky part (a gripper pad) is put in a **cage of cells** that moves the mesh with it. A cell must be
 no larger than the thinnest wall. A surface body uses its own triangles.
@@ -182,7 +209,8 @@ written yet: today the caller makes it.
 | | State |
 |---|---|
 | Measured chain, for boots | works live |
-| Measured chain, for springs | measured and checked still; not yet run live |
+| Measured chain, for springs | works live, rings when plucked |
+| Contact of every soft part with a stiff part's own mesh, with friction | works live |
 | Cage around a closed mesh, for rubber blocks | works live |
 | Sheet with air | works live |
 | Line of nodes with bend and twist, for a straight hose | works live |
@@ -233,13 +261,14 @@ Measured on one core, for one frame. At 60 frames a second there are 16.7 ms.
 
 | Scene | Desktop | Browser |
 |---|---|---|
-| One hose | 1.1 ms | 1.3 ms |
-| Gripper with two rubber pads | 7.4 to 8.3 ms, up to 11 | 11 to 13 ms |
-| Two cloth wings | 1.1 ms | 1.5 ms |
-| One boot, folds apart | 0.5 to 0.8 ms | 1.7 ms |
-| One boot, folds pressing on each other, twice as many steps | not measured | 4 to 5 ms, on a busy computer |
+| One hose | 1.4 ms | 1.3 ms |
+| Gripper with two rubber fingers | 9 to 10 ms, up to 17 | 13 ms |
+| Two cloth wings | 1.1 ms | 1.4 ms |
+| One boot at 45° | 4 ms, up to 8 | 5 ms |
+| Lamp with two springs | 3.5 ms, up to 7 | 3 ms |
+| One spring dragged hard against a part | 5 to 18 ms, once 63 | 12 to 15 ms |
 
-Measuring a boot takes 8 to 20 seconds, once for each shape. It belongs off the window thread, and the
+Measuring a boot takes 14 to 20 seconds and a spring 4 to 10, once for each shape. It belongs off the window thread, and the
 result is kept until the body changes. The part is drawn straight until then.
 
 The balanced arm has ten soft parts: two cables, three springs, two boots and three fingers. The
@@ -281,9 +310,8 @@ It passes when:
 **In this repository first:**
 
 1. ~~The boot: measure it once, run it as a chain, folds that stack.~~ Done 2026-12-29.
-2. Springs live by the same method.
-3. Contact with a part's real mesh. Today a stiff part is only a rounded box, and a boot passes through
-   what is inside it.
+2. ~~Springs live by the same method.~~ Done 2026-12-29.
+3. ~~Contact with a part's real mesh.~~ Done 2026-12-29.
 4. Choose the method from the shape.
 5. The balanced arm, built in SolidCraft and exported as meshes, running on the test page.
 
@@ -311,7 +339,7 @@ them soft comes after 7.
 - **Soft parts that push back.** Springs hold the arm up, a dropped arm bobs, and friction carries the
   ball. This needs the rigid-body solver (#9719) running live. The soft solver should give the force
   at each held face from the start, inside the code only, so that this can be added without a rewrite.
-- A soft part touching another soft part.
+- A soft part touching another soft part. Today two springs pass through each other.
 - A long part that branches, such as a Y-shaped hose. The chain has no branches.
 - Bodies of two materials, such as rubber bonded to a steel collar.
 - Parts that are bent when relaxed.
@@ -325,7 +353,8 @@ them soft comes after 7.
 - If a study is scrubbed quickly, the held ends are moved along the way in small steps, so the soft
   part arrives late.
 - Bent further than its folds have room for, a boot passes a little into itself. The test boot does so
-  past about 60°.
+  past about 60°, and trembles a little there.
+- A spring pulled hard over a round bar trembles by less than 0.1 mm.
 - Very stiff rubber is untested in the cage. The gripper is tested from 0.4 to 1.2 MPa, about Shore A 10 to 30.
 
 ## Questions for the owner
