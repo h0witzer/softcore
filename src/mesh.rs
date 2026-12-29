@@ -42,6 +42,46 @@ impl Mesh {
         m.tris.retain(|t| (m.verts[t[1] as usize] - m.verts[t[0] as usize]).cross(m.verts[t[2] as usize] - m.verts[t[0] as usize]).len2() > 1e-20);
         m
     }
+    /// The closed profile `ring` of (radius, z) points turned about Z, smooth all over but where
+    /// a point is given twice.
+    pub fn turned(ring: &[[f32; 2]], sides: usize) -> Mesh {
+        let mut m = Mesh::default();
+        for i in 0..sides { let (s, c) = (std::f32::consts::TAU * i as f32 / sides as f32).sin_cos(); m.verts.extend(ring.iter().map(|&[r, z]| v3(r * c, r * s, z))); }
+        let n = ring.len();
+        for i in 0..sides { for k in 0..n {
+            let l = (k + 1) % n;
+            if ring[k] == ring[l] { continue; }
+            let at = |i: usize, k: usize| (i % sides * n + k) as u32;
+            m.tris.extend([[at(i, k), at(i + 1, k), at(i + 1, l)], [at(i, k), at(i + 1, l), at(i, l)]]);
+        } }
+        m
+    }
+    /// A rubber boot: `folds` folds of parallel walls `deep` long joined by round tips of radius
+    /// `tip` (both on the middle of the wall) from radius `r` outwards, a collar at each end.
+    #[allow(clippy::too_many_arguments)]
+    pub fn bellows(r: f32, tip: f32, deep: f32, folds: usize, wall: f32, collar: f32, sides: usize) -> Mesh {
+        use std::f32::consts::PI;
+        // points on the middle of the wall, each with the way out of the boot
+        let mut line: Vec<([f32; 2], [f32; 2])> = (0..4).map(|i| ([r, collar * i as f32 / 4.0], [1.0, 0.0])).collect();
+        let mut arc = |c: [f32; 2], from: f32, to: f32, out: f32| for i in 0..=6 { let (s, k) = (from + (to - from) * i as f32 / 6.0).sin_cos(); line.push(([c[0] + tip * k, c[1] + tip * s], [k * out, s * out])); };
+        arc([r + tip, collar], PI, PI / 2.0, -1.0);
+        for f in 0..folds {
+            let z = collar + (4 * f + 2) as f32 * tip;
+            arc([r + tip + deep, z], -PI / 2.0, PI / 2.0, 1.0);
+            if f + 1 < folds { arc([r + tip, z + 2.0 * tip], -PI / 2.0, -1.5 * PI, -1.0); }
+        }
+        let top = collar + (4 * folds) as f32 * tip;
+        arc([r + tip, top], -PI / 2.0, -PI, -1.0);
+        line.extend((1..=4).map(|i| ([r, top + collar * i as f32 / 4.0], [1.0, 0.0])));
+        let side = |s: f32| line.iter().map(move |(p, n)| [p[0] + s * n[0], p[1] + s * n[1]]);
+        let mut ring: Vec<[f32; 2]> = side(wall / 2.0).collect();
+        ring.push(ring[ring.len() - 1]);
+        ring.extend(side(-wall / 2.0).collect::<Vec<_>>().into_iter().rev().take(1));
+        ring.extend(side(-wall / 2.0).collect::<Vec<_>>().into_iter().rev());
+        ring.push(ring[ring.len() - 1]);
+        ring.push(ring[0]);
+        Mesh::turned(&ring, sides)
+    }
     /// A box of half size `half` rounded by `r`: a ball, a capsule or a plate by its sizes.
     pub fn rounded(half: V3, r: f32, n: usize) -> Mesh {
         let mut m = Mesh::default();

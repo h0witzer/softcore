@@ -1,4 +1,5 @@
-//! Three assemblies with soft parts, each part modeled straight or flat, and what the page calls.
+//! Four assemblies with soft parts, each part modeled straight or flat, and what the page calls.
+use softcore::fine::Measured;
 use softcore::math::*;
 use softcore::*;
 use std::cell::RefCell;
@@ -25,7 +26,7 @@ fn ease(t: f32) -> f32 { let t = t.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 impl Scene {
     pub fn new(kind: u32, set: [f32; 6]) -> Scene {
         let mut s = Scene { world: World::new(), kind, t: 0.0, steps: 16, set, skins: vec![], rod: None, free: usize::MAX, air: V3::ZERO, hose: 0..0, black: vec![], verts: vec![], normals: vec![], colours: vec![], tris: vec![], stats: [0.0; 4] };
-        match kind { 0 => s.arm(), 1 => s.gripper(), _ => s.flyer() }
+        match kind { 0 => s.arm(), 1 => s.gripper(), 2 => s.flyer(), _ => s.boot() }
         s.show();
         s
     }
@@ -107,6 +108,37 @@ impl Scene {
         }
     }
 
+    /// A rubber boot modeled straight over a ball joint, a lever swinging in the joint.
+    fn boot(&mut self) {
+        self.steps = 16;
+        self.world.damping = 1.0;
+        let post = Mesh::lathe(&[[0.0, 0.0], [0.032, 0.0], [0.032, 0.003], [0.0165, 0.005], [0.0165, BOOT_AT - 0.001], [0.0133, BOOT_AT - 0.001], [0.0133, BOOT_AT + 0.005], [0.004, BOOT_AT + 0.008], [0.004, BALL - 0.003], [0.0, BALL - 0.003]], 56);
+        let post = self.part(Rigid::driven(V3::ZERO, V3::ZERO, 0.0).ghost(), post, DARK);
+        self.part(Rigid::driven(v3(0.0, 0.0, BALL), V3::ZERO, 0.0).ghost(), Mesh::rounded(V3::ZERO, 0.0055, 20), STEEL);
+        // the lever, about the ball: a stem in the boot, a shoulder its collar sits on, a link
+        let top = BOOT_LONG / 2.0;
+        let mut lever = Mesh::lathe(&[[0.0, 0.003], [0.004, 0.003], [0.004, top - 0.008], [0.0133, top - 0.005], [0.0133, top + 0.001], [0.0165, top + 0.001], [0.0165, top + 0.005], [0.0055, top + 0.012], [0.0045, top + 0.066], [0.0, top + 0.066]], 56);
+        lever.add(&Mesh::rounded(V3::ZERO, 0.0095, 24).moved(Quat::ID, V3::Z * (top + 0.072)));
+        let lever = self.part(Rigid::driven(v3(0.0, 0.0, BALL), V3::ZERO, 0.0).ghost(), lever, ORANGE);
+        let Some(mut made) = Measured::read(include_bytes!("../boot.bin")) else { return };
+        let mut mesh = boot_mesh();
+        if self.set[3] > 0.5 {
+            // half of it, its cut faces closed: across the wall from the outside to the inside
+            mesh.tris.retain(|t| t.iter().all(|i| mesh.verts[*i as usize].y > -1e-6));
+            let ring = mesh.verts.len() / BOOT_SIDES;
+            let line = (ring - 4) / 2;
+            for (side, turned) in [(0, false), (BOOT_SIDES / 2, true)] {
+                let n = mesh.verts.len() as u32;
+                for i in 0..line { for k in [i, 2 * line + 1 - i] { let v = side * ring + k; mesh.verts.push(mesh.verts[v]); made.verts.push(made.verts[v]); } }
+                for i in 0..line as u32 - 1 { let a = n + 2 * i; for t in [[a, a + 1, a + 3], [a, a + 3, a + 2]] { mesh.tris.push(if turned { [t[0], t[2], t[1]] } else { t }); } }
+            }
+        }
+        let skin = self.world.add_chain(made, (Quat::ID, V3::Z * BOOT_AT), [Some(post), Some(lever)]);
+        self.skin(skin, &mesh, RUBBER * 1.3);
+        let cut = self.colours.len() - (mesh.verts.len() - boot_mesh().verts.len());
+        for c in &mut self.colours[cut..] { *c = v3(0.62, 0.66, 0.70); }
+    }
+
     /// Flat cloth wings on flapping spars, in a headwind.
     fn flyer(&mut self) {
         self.steps = 20;
@@ -146,15 +178,17 @@ impl Scene {
             self.t += h;
             let (t, set, kind) = (self.t, self.set, self.kind);
             if kind == 2 { self.world.wind = v3(-set[1], 0.0, 0.0); }
-            self.world.step(h, |r| match kind { 0 => drive_arm(r, t, &set), 1 => drive_gripper(r, t, &set), _ => drive_flyer(r, t, &set) });
+            self.world.step(h, |r| match kind { 0 => drive_arm(r, t, &set), 1 => drive_gripper(r, t, &set), 2 => drive_flyer(r, t, &set), _ => drive_lever(r, t, &set) });
             air += self.world.air_force;
             if self.free != usize::MAX { pressed += self.world.pressed[self.free]; }
         }
         let share = 1.0 / self.steps as f32;
         self.air = self.air.lerp(air * share, 1.0 / 60.0);
+        let kind_is_boot = self.kind == 3;
         self.stats = match self.rod {
             Some(rod) => [self.world.tightest_bend(rod) * 1e3, (self.world.rod_length(rod) / rod.len - 1.0) * 100.0, 0.0, 0.0],
             None if self.free != usize::MAX => { let p = &self.world.rigids[self.free]; let low = STAND + if self.set[1] > 0.5 { 0.026 } else { 0.027 }; [pressed * share * 0.5, (p.pos.z - low) * 1e3, 0.0, 0.0] }
+            None if kind_is_boot => { let up = self.world.rigids[2].q.rot(V3::Z).z; [up.clamp(-1.0, 1.0).acos() * 180.0 / PI, self.world.chains.first().map_or(0, |c| c.frames()) as f32, 0.0, 0.0] }
             None => [self.air.x, self.air.z, 0.0, 0.0],
         };
         if self.rod.is_some() {
@@ -168,7 +202,7 @@ impl Scene {
         for (s, _) in &self.skins { self.world.pose(s, &mut self.verts); }
         Mesh::normals(&self.verts, &self.tris, &mut self.normals);
     }
-    pub fn handle(&self, v: usize) -> Option<Tether> {
+    pub fn handle(&self, v: usize) -> Option<Grip> {
         let (s, n) = self.skins.iter().rev().find(|(_, n)| *n <= v)?;
         self.world.handle(s, v - n)
     }
@@ -209,6 +243,26 @@ fn drive_gripper(r: &mut [Rigid], t: f32, set: &[f32; 6]) {
     }
 }
 
+/// Where the boot starts, how long it is, and the middle of the ball joint in it.
+const BOOT_AT: f32 = 0.024;
+const BOOT_LONG: f32 = 0.0612;
+const BALL: f32 = BOOT_AT + BOOT_LONG / 2.0;
+const BOOT_SIDES: usize = 56;
+/// The boot as it is modeled, straight, from the origin.
+pub fn boot_mesh() -> Mesh { Mesh::bellows(0.014, 0.0016, 0.003, 8, 0.0014, 0.005, BOOT_SIDES) }
+
+/// The lever swings from side to side, each swing starting and stopping sharply, and wanders a
+/// little out of the plane.
+fn drive_lever(r: &mut [Rigid], t: f32, set: &[f32; 6]) {
+    let beat = (t - 0.6).max(0.0) * 0.55 * set[1];
+    let (n, part) = (beat.floor(), beat.fract());
+    let side = |n: f32| if n <= 0.0 { 0.0 } else if n as i32 % 2 == 1 { 1.0 } else { -1.0 };
+    let swing = side(n) + (side(n + 1.0) - side(n)) * ease(part / 0.45);
+    let turn = |x: f32| x * PI / 180.0;
+    let lean = Quat::turn(V3::Z, 0.35 * (beat * 0.9).sin() * swing.abs());
+    r[2].q = lean.times(Quat::turn(V3::Y, turn(set[0]) * swing)).times(lean.conj()).times(Quat::turn(V3::Z, turn(set[2]) * swing));
+}
+
 fn drive_flyer(r: &mut [Rigid], t: f32, set: &[f32; 6]) {
     // the phase is kept by the page's own slider only between resets, so ramp the amplitude in
     let a = set[2] * PI / 180.0 * ease(t / 1.0) * (TAU * set[0] * t).sin() + 0.08;
@@ -230,6 +284,6 @@ fn with<R: Default>(f: impl FnOnce(&mut Scene) -> R) -> R { APP.with(|a| a.borro
 #[no_mangle] pub extern "C" fn data(what: u32) -> usize { with(|s| match what { 0 => s.verts.as_ptr() as usize, 1 => s.normals.as_ptr() as usize, 2 => s.colours.as_ptr() as usize, _ => s.tris.as_ptr() as usize }) }
 #[no_mangle] pub extern "C" fn stat(i: usize) -> f32 { with(|s| s.stats[i]) }
 #[no_mangle] pub extern "C" fn down(x: f32, y: f32, z: f32) { with(|s| s.world.gravity = v3(x, y, z) * 9.81) }
-#[no_mangle] pub extern "C" fn grab(v: usize) -> u32 { with(|s| { let h = s.handle(v); s.world.grab = h.map(|h| (h, h.at(&s.world.x))); h.is_some() as u32 }) }
+#[no_mangle] pub extern "C" fn grab(v: usize) -> u32 { with(|s| { let h = s.handle(v); s.world.grab = h.map(|h| (h, s.world.held_at(h))); h.is_some() as u32 }) }
 #[no_mangle] pub extern "C" fn drag(x: f32, y: f32, z: f32) { with(|s| if let Some(g) = &mut s.world.grab { g.1 = v3(x, y, z); }) }
 #[no_mangle] pub extern "C" fn release() { with(|s| s.world.grab = None) }

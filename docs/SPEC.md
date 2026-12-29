@@ -146,47 +146,46 @@ and the CLI see the same shapes.
 It is this crate, moved to `crates/softcore`: layer 1, beside `crates/dynamics`. It knows nothing of
 documents. It gets meshes, held faces and moving frames, and it gives back vertex positions.
 
-### One method for every solid
+### How a solid is solved
 
-1. Put a cage of cells around the mesh. The mesh moves with the cage.
-2. Where two walls pass through one cell and do not join there, each wall gets its own copy of the
-   cell. Without this, the turns of a spring and the folds of a boot are glued together.
-3. When the part is marked soft, work out once how stiff the straight body really is, slowly and
-   finely. Correct the cage with the result.
-4. Each step, solve the whole cage at once. Fixing one cell after another does not carry a force down a
-   long part: the hose sagged 30 times too much that way.
+A long part (a boot, a spring, a cable) is **measured once, then run as a chain**:
 
-A surface body uses its own triangles in place of a cage.
+1. Fill the straight body with small cubes. Only filled space is read, so an imported part works like
+   any other. Walls that come close and do not join stay apart.
+2. Hold one end, load the other in six ways, and solve all the cubes. This is slow and is done once.
+3. Cut the part into about 40 slices along the material. The result says how stiff each slice is in every
+   direction, and how each point of its wall moves when the slice is loaded.
+4. Live, only the slices are solved, all of them together in each step. The folds and walls follow from
+   what each slice carries.
+5. Walls that face each other across a gap are found in step 2. Live, they push on each other and do not
+   pass through. A boot's folds stack up on the inside of a bend.
 
-Steps 1 and 2 were tested on 2026-12-29 with `experiments/shape_only_cage.py`. It gets filled space
-only, with no features and no names, as an import would. It is a still test and not a live one. One
-end is held and the other is moved. The numbers say how many times too stiff the cage is.
+Checked on 2026-12-29:
 
-| Shape | Cells | Turns or folds glued: stretch | Kept apart: stretch | Kept apart: sideways |
-|---|---|---|---|---|
-| Coil, 2 mm wire, 11 mm coil, 5 turns | 2 mm | 1178 | 1.7 | 1.8 |
-| | 4 mm | 7118 | 2.7 | 2.8 |
-| Round bar, 6 mm | 3 mm | 1.1 | 1.1 | 1.6 |
-| | 6 mm | 1.5 | 1.5 | 4.3 |
-| Boot, 2 mm wall, 3 folds | 3 mm | 70 | 25 | 6.2 |
-| | 6 mm | 382 | 244 | 28 |
+| Shape | Check | Result |
+|---|---|---|
+| Round bar, 6 mm | stretch, sideways, twist against paper | within 1 %, 1 %, 2.5 % |
+| Coil, 2 mm wire, 5 turns | stretch against the spring formula | within 4 % |
+| Boot, 1.4 mm wall, 8 folds, bent 45° | every one of 35,576 cubes solved in the bent state | points 0.09 mm apart typically, 0.48 mm at worst; end force 20 to 26 % too high |
 
-- **Coil:** good. One correction number brings both directions within 7 %.
-- **Bar:** good with two cells across, poor with one.
-- **Boot:** not good enough. A 3 mm cell cannot bend a 2 mm wall. One correction number is not enough
-  either: with the stretch corrected, it is 4 times too soft sideways. It needs at least two numbers, or
-  smaller cells. This is the open problem of the method.
+The stiffness itself depends on how fine the cubes are. For the boot, the stretch stiffness is 203 N/m
+with 0.84 mm cubes, 163 with 0.63 mm and 145 with 0.46 mm.
+
+A chunky part (a gripper pad) is put in a **cage of cells** that moves the mesh with it. A cell must be
+no larger than the thinnest wall. A surface body uses its own triangles.
+
+The solver chooses between them from the shape. The person never sees the choice. That choice is not
+written yet: today the caller makes it.
 
 ### What the crate has now
 
 | | State |
 |---|---|
-| Cage around a closed mesh, for rubber blocks | works live, without steps 2 to 4 |
+| Measured chain, for boots | works live |
+| Measured chain, for springs | measured and checked still; not yet run live |
+| Cage around a closed mesh, for rubber blocks | works live |
 | Sheet with air | works live |
 | Line of nodes with bend and twist, for a straight hose | works live |
-
-The line stays as the fast way to solve a long part that is only a cell or two across. It would use
-the same measured stiffness. The solver chooses it from the cage. The person never sees the choice.
 
 Each step has a fixed length. The same movement gives the same shape on the same computer.
 
@@ -237,9 +236,14 @@ Measured on one core, for one frame. At 60 frames a second there are 16.7 ms.
 | One hose | 1.1 ms | 1.3 ms |
 | Gripper with two rubber pads | 7.4 to 8.3 ms, up to 11 | 11 to 13 ms |
 | Two cloth wings | 1.1 ms | 1.5 ms |
+| One boot, folds apart | 0.5 to 0.8 ms | 1.7 ms |
+| One boot, folds pressing on each other, twice as many steps | not measured | 4 to 5 ms, on a busy computer |
+
+Measuring a boot takes 8 to 20 seconds, once for each shape. It belongs off the window thread, and the
+result is kept until the body changes. The part is drawn straight until then.
 
 The balanced arm has ten soft parts: two cables, three springs, two boots and three fingers. The
-fingers and boots will cost the most. My estimate is that the
+fingers will cost the most. My estimate is that the
 arm needs several cores on a desktop and larger cells in the browser. **This is not measured.** It is
 the first thing the balanced arm has to show.
 
@@ -276,10 +280,11 @@ It passes when:
 
 **In this repository first:**
 
-1. Separate cells for walls that do not join. Try it live on a coil.
-2. Solve the whole cage at once in each step.
-3. Measure the straight body once and correct the cage. Check it on the coil, the bar and the boot.
-4. Contact with a part's real mesh. Today a stiff part is only a rounded box.
+1. ~~The boot: measure it once, run it as a chain, folds that stack.~~ Done 2026-12-29.
+2. Springs live by the same method.
+3. Contact with a part's real mesh. Today a stiff part is only a rounded box, and a boot passes through
+   what is inside it.
+4. Choose the method from the shape.
 5. The balanced arm, built in SolidCraft and exported as meshes, running on the test page.
 
 **Then SolidCraft, one behaviour in each pull request:**
@@ -306,7 +311,8 @@ them soft comes after 7.
 - **Soft parts that push back.** Springs hold the arm up, a dropped arm bobs, and friction carries the
   ball. This needs the rigid-body solver (#9719) running live. The soft solver should give the force
   at each held face from the start, inside the code only, so that this can be added without a rewrite.
-- A soft part touching another soft part, or itself.
+- A soft part touching another soft part.
+- A long part that branches, such as a Y-shaped hose. The chain has no branches.
 - Bodies of two materials, such as rubber bonded to a steel collar.
 - Parts that are bent when relaxed.
 - Soft parts inside a linked subassembly.
@@ -318,7 +324,9 @@ them soft comes after 7.
   because its shape is not saved.
 - If a study is scrubbed quickly, the held ends are moved along the way in small steps, so the soft
   part arrives late.
-- Very stiff rubber is untested. The gripper is tested from 0.4 to 1.2 MPa, about Shore A 10 to 30.
+- Bent further than its folds have room for, a boot passes a little into itself. The test boot does so
+  past about 60°.
+- Very stiff rubber is untested in the cage. The gripper is tested from 0.4 to 1.2 MPa, about Shore A 10 to 30.
 
 ## Questions for the owner
 

@@ -42,7 +42,10 @@ const scenes=[
   stats:s=>[["Squeeze force",s(0).toFixed(1)+" N"],["Part lifted",Math.max(0,s(1)).toFixed(0)+" mm"]]},
  {name:"Flapping wings",about:"The wings are cut flat from cloth. Only the front spars are driven; the air does the rest.",eye:[-2.5,0.38,1.45],at:[0,0,0.3],
   sliders:[["Beats a second",0,5,0.1,2,""],["Headwind",0,10,0.5,3," m/s"],["Stroke",0,60,1,35,"°"]],
-  stats:s=>[["Push forward",(s(0)*1000).toFixed(0)+" mN"],["Lift",(s(1)*1000).toFixed(0)+" mN"]]}];
+  stats:s=>[["Push forward",(s(0)*1000).toFixed(0)+" mN"],["Lift",(s(1)*1000).toFixed(0)+" mN"]]},
+ {name:"Boot",about:"A folded rubber boot over a ball joint. It is modeled straight; its stiffness is read from its shape once, then it runs live.",eye:[-1.75,0.22,0.36],at:[0,0,0.072],
+  sliders:[["Swing",0,60,1,45,"°"],["Speed",0,3,0.1,1,"×"],["Twist",-40,40,1,0,"°"],["Show",0,1,1,0,"",v=>v>0.5?"Cut open":"Whole",1]],
+  stats:s=>[["Bent now",s(0).toFixed(0)+"°"],["Rings run live",s(1).toFixed(0)]]}];
 const $=i=>document.getElementById(i),cv=$("c"),gl=cv.getContext("webgl2",{alpha:false,antialias:true,stencil:true,preserveDrawingBuffer:true});
 let k,mem,now=0,vals=scenes.map(s=>s.sliders.map(q=>q[4])),view,paused=false,held=null,cost=0,n=0;
 const sub=(a,b)=>a.map((v,i)=>v-b[i]),add=(a,b,s=1)=>a.map((v,i)=>v+b[i]*s),dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],unit=a=>{const l=Math.hypot(...a);return a.map(v=>v/l)};

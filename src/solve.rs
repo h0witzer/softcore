@@ -3,7 +3,8 @@
 use crate::math::*;
 use crate::mesh::Mesh;
 
-use crate::{Cloth, Hose, Rubber};
+use crate::fine::Measured;
+use crate::{Chain, Cloth, Hose, Rubber};
 use std::collections::HashMap;
 
 /// A part of the assembly: a box of half size `half` rounded by `radius` for contact. Driven by
@@ -79,7 +80,11 @@ pub enum Skin {
     Held { verts: Vec<Tether> },
     Rod { rod: Rod, verts: Vec<(f32, V3)> },
     Part { rigid: usize, verts: Vec<V3> },
+    Chain { chain: usize },
 }
+/// What a pointer has hold of.
+#[derive(Clone, Copy, Debug)]
+pub enum Grip { Points(Tether), Chain { chain: usize, vert: usize } }
 /// A rod's particles and segments, first and count.
 #[derive(Clone, Copy, Debug)]
 pub struct Rod { pub x0: usize, pub s0: usize, pub n: usize, pub len: f32 }
@@ -97,10 +102,10 @@ pub struct World {
     /// The (part, point) pairs worth looking at, and steps since they were listed.
     near: Vec<(u32, u32)>, looked: u32,
     band: Vec<[f64; 9]>, rhs: Vec<f64>, held_w: Vec<f32>, asked: Vec<(V3, V3)>,
-    pub rigids: Vec<Rigid>,
+    pub rigids: Vec<Rigid>, pub chains: Vec<Chain>,
     pins: Vec<(u32, usize, V3)>, clamps: Vec<(u32, usize, Quat)>,
     /// A point pulled towards a target (the pointer).
-    pub grab: Option<(Tether, V3)>,
+    pub grab: Option<(Grip, V3)>,
     /// The air's force on the cloth in the last step, N.
     pub air_force: V3,
     /// How hard soft bodies press on each part in the last step, N.
@@ -145,6 +150,12 @@ impl World {
         }
         let rod = Rod { x0, s0, n, len };
         (rod, Skin::Rod { rod, verts: mesh.verts.iter().map(|p| ((p.z / l).clamp(0.0, n as f32), v3(p.x, p.y, p.z - p.z.clamp(0.0, len)))).collect() })
+    }
+
+    /// A part measured beforehand ([`crate::fine::Fine::measure`]) where `place` puts it, its ends fixed to parts.
+    pub fn add_chain(&mut self, made: Measured, place: (Quat, V3), ends: [Option<usize>; 2]) -> Skin {
+        self.chains.push(Chain::new(made, place, ends, &self.rigids));
+        Skin::Chain { chain: self.chains.len() - 1 }
     }
 
     /// A thin sheet: `mesh` is its flat pattern in place. `stiff` names the vertex pairs a batten
@@ -259,6 +270,10 @@ impl World {
             r.pos += r.vel * h;
             r.q = r.q.plus(Quat { v: r.spin, w: 0.0 }.times(r.q), 0.5 * h).unit();
         }
+        for (i, c) in self.chains.iter_mut().enumerate() {
+            let grab = self.grab.and_then(|(g, to)| match g { Grip::Chain { chain, vert } if chain == i => Some((vert, to)), _ => None });
+            c.step(h as f64, self.gravity, keep as f64, &self.rigids, grab);
+        }
         self.blow(h);
         for i in 0..self.x.len() {
             self.was[i] = self.x[i];
@@ -272,7 +287,7 @@ impl World {
         for &(s, part, q) in &self.clamps { self.q[s as usize] = self.rigids[part].q.times(q); }
 
         let per = 1.0 / (h * h);
-        if let Some((t, to)) = self.grab {
+        if let Some((Grip::Points(t), to)) = self.grab {
             // a spring of 250 N/m, never past 20 N however far the pointer is
             let d = to - t.at(&self.x);
             let d = d * (0.08 / d.len().max(0.08));
@@ -624,6 +639,7 @@ impl World {
     pub fn pose(&self, skin: &Skin, out: &mut Vec<V3>) {
         match skin {
             Skin::Held { verts } => out.extend(verts.iter().map(|t| t.at(&self.x))),
+            Skin::Chain { chain } => self.chains[*chain].pose(out),
             Skin::Part { rigid, verts } => out.extend(verts.iter().map(|p| self.rigids[*rigid].at(*p))),
             Skin::Rod { rod, verts } => out.extend(verts.iter().map(|&(s, off)| {
                 let k = (s as usize).min(rod.n - 1);
@@ -635,13 +651,16 @@ impl World {
         }
     }
     /// What to pull when vertex `v` of the skin is grabbed.
-    pub fn handle(&self, skin: &Skin, v: usize) -> Option<Tether> {
+    pub fn handle(&self, skin: &Skin, v: usize) -> Option<Grip> {
         match skin {
-            Skin::Held { verts } => verts.get(v).copied(),
-            Skin::Rod { rod, verts } => verts.get(v).map(|&(s, _)| Tether::one((rod.x0 + (s.round() as usize).min(rod.n)) as u32)),
+            Skin::Held { verts } => verts.get(v).map(|t| Grip::Points(*t)),
+            Skin::Rod { rod, verts } => verts.get(v).map(|&(s, _)| Grip::Points(Tether::one((rod.x0 + (s.round() as usize).min(rod.n)) as u32))),
+            Skin::Chain { chain } => Some(Grip::Chain { chain: *chain, vert: v }),
             Skin::Part { .. } => None,
         }
     }
+    /// Where the pointer's hold is now.
+    pub fn held_at(&self, g: Grip) -> V3 { match g { Grip::Points(t) => t.at(&self.x), Grip::Chain { chain, vert } => self.chains[chain].vertex(vert) } }
     pub fn rod_length(&self, r: Rod) -> f32 { (0..r.n).map(|i| (self.x[r.x0 + i + 1] - self.x[r.x0 + i]).len()).sum() }
     /// The tightest bend radius along the rod, m.
     pub fn tightest_bend(&self, r: Rod) -> f32 {

@@ -1,13 +1,16 @@
 //! Softcore: real-time soft bodies for assemblies.
 //!
 //! A part is modeled straight, at rest. Softcore reads its mesh, builds a light simulation rig
-//! from it and moves the same mesh with that rig; the part's geometry is never changed. Three
-//! rigs share one solver:
+//! from it and moves the same mesh with that rig; the part's geometry is never changed. Four
+//! rigs share one world:
 //!
 //! * a **rod** for hoses and cables ([`World::add_rod`]): stretch, bending and twist;
 //! * a **cloth** for thin sheets ([`World::add_cloth`]): stretch, bending and air;
 //! * a **lattice** for rubber ([`World::add_rubber`]): the mesh sits in a cage of small
-//!   tetrahedra, so any closed mesh works, thin ribs included.
+//!   tetrahedra. For chunky parts: a wall thinner than a cell comes out too stiff;
+//! * a **chain** for long parts of any shape, thin folded walls included ([`World::add_chain`]):
+//!   the straight part is measured once in fine detail ([`fine`]), then a few dozen frames carry
+//!   its true stiffness, its walls follow, and walls that face each other cannot pass through.
 //!
 //! The assembly's parts are [`Rigid`]s: driven by joints (infinite mass) or free. The method is
 //! XPBD in small steps (Macklin et al. 2016, 2019), with Cosserat rods (Kugelstadt and Schömer
@@ -15,12 +18,15 @@
 //! units (metres, kilograms, seconds, pascals). It is made to look and act plausibly at viewport
 //! rates, not to give stresses.
 #![forbid(unsafe_code)]
+mod chain;
+pub mod fine;
 pub mod math;
 pub mod mesh;
 mod solve;
 pub use math::{v3, Quat, V3};
 pub use mesh::Mesh;
-pub use solve::{Rigid, Rod, Skin, Tether, World};
+pub use chain::Chain;
+pub use solve::{Grip, Rigid, Rod, Skin, Tether, World};
 
 /// Rubber: Young's modulus (Pa), Poisson's ratio, density (kg/m³).
 #[derive(Clone, Copy, Debug)]
