@@ -18,13 +18,14 @@ struct Sizes {
     stiff: f32, reach: f32, gamma: f32, slip: f32,
     cell: f32, half_edge: f32, max_log: f32, far: f32,
     wind: vec4f,
+    block: f32, corners: u32,
 }
 @group(0) @binding(0) var<uniform> u: Sizes;
 @group(0) @binding(1) var<storage, read_write> s: array<vec4f>;          // everything that moves
 @group(0) @binding(2) var<storage, read> t: array<u32>;                  // what is joined to what
 @group(0) @binding(3) var<storage, read> m: array<vec4f>;                // shapes, materials, parts
 @group(0) @binding(4) var<storage, read> w: array<vec4<H>>;                // the network
-@group(0) @binding(5) var<storage, read_write> p: array<u32>;            // what may touch
+@group(0) @binding(5) var<storage, read_write> p: array<vec4u>;          // what may touch: a point and a face, or two edges
 @group(0) @binding(6) var<storage, read_write> a: array<atomic<u32>>;    // counters, sums and lists
 @group(0) @binding(7) var<storage, read_write> h: array<vec4<H>>;        // what the network holds of every point
 @group(1) @binding(0) var<storage, read_write> todo: array<u32>;         // how much there is to do for those
@@ -38,18 +39,31 @@ fn s_rms(c: u32) -> u32 { return TOPS * u.n + u.comps + c; }
 fn s_sum(c: u32) -> u32 { return TOPS * u.n + 2u * u.comps + c; }         // of each slice
 fn s_pool(c: u32) -> u32 { return TOPS * u.n + 2u * u.comps + u.slices + 24u * c; }
 fn s_force(i: u32) -> u32 { return TOPS * u.n + 2u * u.comps + u.slices + 24u * u.chunks + i; }
+fn s_near(i: u32) -> u32 { return s_force(u.corners) + i; }                // points, then edges by both their ends, each kind sorted by where it is
 // sections of a
-const STEP = 0u; const NVT = 1u; const NEE = 2u; const LOST = 3u; const RUSH = 4u; const DRIFT = 5u; const HEAD = 8u;
+const STEP = 0u; const NVT = 1u; const NEE = 2u; const LOST = 3u; const RUSH = 4u; const HEAD = 8u;
 fn a_sum(i: u32) -> u32 { return HEAD + 3u * i; }
 fn a_part(i: u32) -> u32 { return HEAD + 3u * u.n + i; }
-fn a_vert(h: u32) -> u32 { return HEAD + 4u * u.n + h; }
-fn a_edge(h: u32) -> u32 { return HEAD + 4u * u.n + u.table + h; }
-fn a_vnext(i: u32) -> u32 { return HEAD + 4u * u.n + 2u * u.table + i; }
-fn a_enext(i: u32) -> u32 { return HEAD + 5u * u.n + 2u * u.table + i; }
+fn a_cell(i: u32) -> u32 { return HEAD + 4u * u.n + i; }                  // how many are in each cell: the points' cells, then the edges'
+fn a_run(i: u32) -> u32 { return HEAD + 4u * u.n + 2u * u.table + i; }    // how many are before every 256 cells
 const NONE = 0xffffffffu;
-// How far all points together go in a step, from the step before. Moving everything by that much brings nothing nearer to anything.
-const FINE = 1048576.0;
-fn drift() -> vec3f { return vec3f(vec3i(bitcast<i32>(atomicLoad(&a[DRIFT])), bitcast<i32>(atomicLoad(&a[DRIFT + 1u])), bitcast<i32>(atomicLoad(&a[DRIFT + 2u])))) / (FINE * f32(u.n)); }
+// What goes the same way as all around it cannot meet it. So before anything is searched, every point is carried along with
+// how the points near it went in the step before: a smooth field on a coarse grid, which turns or bends space but never folds
+// it. Only what a point does besides that can bring two layers together.
+const FINE = 1048576.0; const SPOTS = 4096u;
+fn a_spot(i: u32) -> u32 { return HEAD + 4u * u.n + 2u * u.table + 256u + 4u * i; }
+fn spot(c: vec3i) -> u32 { return a_spot((u32(c.x) * 73856093u ^ u32(c.y) * 19349663u ^ u32(c.z) * 83492791u) & (SPOTS - 1u)); }
+fn share(f: vec3f, k: vec3u) -> f32 { let w = mix(1.0 - f, f, vec3f(k)); return w.x * w.y * w.z; }
+fn corner_of(k: u32) -> vec3u { return vec3u(k & 1u, (k >> 1u) & 1u, k >> 2u); }
+fn carried(x: vec3f) -> vec3f {
+    let g = x / u.block; let c = vec3i(floor(g)); let f = g - floor(g); var o = vec3f(0.0);
+    for (var k = 0u; k < 8u; k++) { let q = corner_of(k); let s = spot(c + vec3i(q)); let n = f32(atomicLoad(&a[s + 3u])); if (n > 0.0) { o += share(f, q) / n * vec3f(vec3i(bitcast<i32>(atomicLoad(&a[s])), bitcast<i32>(atomicLoad(&a[s + 1u])), bitcast<i32>(atomicLoad(&a[s + 2u])))); } }
+    return o * (4096.0 / FINE);
+}
+fn carry(x: vec3f, d: vec3f) {
+    let g = x / u.block; let c = vec3i(floor(g)); let f = g - floor(g);
+    for (var k = 0u; k < 8u; k++) { let q = corner_of(k); let s = spot(c + vec3i(q)); let w = share(f, q); let v = vec3i(round(w * FINE * d)); atomicAdd(&a[s], bitcast<u32>(v.x)); atomicAdd(&a[s + 1u], bitcast<u32>(v.y)); atomicAdd(&a[s + 2u], bitcast<u32>(v.z)); atomicAdd(&a[s + 3u], u32(w * 4096.0 + 0.5)); }
+}
 
 // ------------------------------------------------------------------ forces of the material
 fn put(c: u32, f: vec3f) { s[s_force(c)] = vec4f(f, 0.0); }
@@ -106,8 +120,8 @@ fn tet(i: u32) {
     let h = vol * mat3x3f(mu * f[0] + pr * n0, mu * f[1] + pr * n1, mu * f[2] + pr * n2) * transpose(d);
     put(c0, -h[0] - h[1] - h[2]); put(c0 + 1u, h[0]); put(c0 + 2u, h[1]); put(c0 + 3u, h[2]);
 }
-@compute @workgroup_size(64) fn elements(@builtin(global_invocation_id) id: vec3u) {
-    var i = id.x;
+fn element(at_: u32) {
+    var i = at_;
     if (i < u.tris) { triangle(i); return; } i -= u.tris;
     if (i < u.hinges) { hinge(i); return; } i -= u.hinges;
     if (i < u.rods) { rod(i); return; } i -= u.rods;
@@ -160,21 +174,31 @@ fn meet(ids: vec4u, wt: vec4f, sep: vec3f) {
     let f = rubbing(rel, n, mu * load) - load * n;
     for (var c = 0u; c < 4u; c++) { add_force(ids[c], wt[c] * f); }
 }
-fn p_vt(i: u32) -> u32 { return 2u * i; }
-fn p_ee(i: u32) -> u32 { return 2u * (u.cap_vt + i); }
+fn p_vt(i: u32) -> u32 { return i; }
+fn p_ee(i: u32) -> u32 { return u.cap_vt + i; }
 fn face(i: u32) -> vec3u { let k = u.t_face + 3u * i; return vec3u(t[k], t[k + 1u], t[k + 2u]); }
 fn edge(i: u32) -> vec2u { let k = u.t_edge + 2u * i; return vec2u(t[k], t[k + 1u]); }
-@compute @workgroup_size(64) fn press_vt(@builtin(global_invocation_id) id: vec3u) {
-    if (id.x >= min(atomicLoad(&a[NVT]), u.cap_vt)) { return; }
-    let k = p_vt(id.x); let v = p[k]; let f = face(p[k + 1u]); let q = cand(v); let xa = cand(f.x); let b = cand(f.y); let c = cand(f.z);
+fn press_vt(i: u32) {
+    if (i >= min(atomicLoad(&a[NVT]), u.cap_vt)) { return; }
+    let k = p[p_vt(i)]; let v = k.x; let f = k.yzw; let q = cand(v); let xa = cand(f.x); let b = cand(f.y); let c = cand(f.z);
     let gap = max(max(min(xa, min(b, c)) - q, q - max(xa, max(b, c))), vec3f(0.0)); if (dot(gap, gap) >= u.radius * u.radius) { return; }
     let o = close_tri(xa, b, c, q); meet(vec4u(v, f), vec4f(1.0, -o.b), q - o.at);
 }
-@compute @workgroup_size(64) fn press_ee(@builtin(global_invocation_id) id: vec3u) {
-    if (id.x >= min(atomicLoad(&a[NEE]), u.cap_ee)) { return; }
-    let k = p_ee(id.x); let e = edge(p[k]); let f = edge(p[k + 1u]); let a0 = cand(e.x); let a1 = cand(e.y); let b0 = cand(f.x); let b1 = cand(f.y);
+fn press_ee(i: u32) {
+    if (i >= min(atomicLoad(&a[NEE]), u.cap_ee)) { return; }
+    let k = p[p_ee(i)]; let e = k.xy; let f = k.zw; let a0 = cand(e.x); let a1 = cand(e.y); let b0 = cand(f.x); let b1 = cand(f.y);
     let gap = max(max(min(a0, a1) - max(b0, b1), min(b0, b1) - max(a0, a1)), vec3f(0.0)); if (dot(gap, gap) >= u.radius * u.radius) { return; }
     let h = close_edges(a0, a1, b0, b1); meet(vec4u(e, f), vec4f(1.0 - h.x, h.x, h.y - 1.0, -h.y), mix(a0, a1, h.x) - mix(b0, b1, h.y));
+}
+
+// the elements, then the points on faces, then the edges on edges: none waits for another, so they go in one job
+fn groups(k: u32) -> u32 { return (k + 63u) / 64u; }
+fn faces_near() -> u32 { return min(atomicLoad(&a[NVT]), u.cap_vt); }
+fn edges_near() -> u32 { return min(atomicLoad(&a[NEE]), u.cap_ee); }
+fn elements() -> u32 { return u.tris + u.hinges + u.rods + u.sewn + u.tets; }
+@compute @workgroup_size(64) fn forces(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l: u32) {
+    var g = wg.x; let e = groups(elements()); if (g < e) { element(64u * g + l); return; } g -= e;
+    let f = groups(faces_near()); if (g < f) { press_vt(64u * g + l); return; } press_ee(64u * (g - f) + l);
 }
 
 // ------------------------------------------------------------------ all forces on a point, and how large they are
@@ -209,13 +233,13 @@ var<workgroup> sq: array<f32, 64>;
 // H is a number of 16 bits where the card has them, else of 32; ROWS is what fits into the card's shared memory. Both are set above this text.
 alias H4 = vec4<H>;
 alias H44 = mat4x4<H>;
-const T = 128u;                                   // threads, and how many rows one of them works on at once
-const B = 8u;
+// T threads, each of which works on B rows at once. Lines marked with each are written out B times (see lib.rs).
 var<workgroup> xa: array<H4, 24u * ROWS>;
 var<workgroup> xb: array<H4, 24u * ROWS>;
 var<workgroup> hid: array<H4, 96u * ROWS>;
 var<workgroup> st: array<vec2f, ROWS>;
-// where each layer starts in w, in vec4: a 4 x 4 block for every four numbers in and four out, then what is added
+// where each layer starts in w, in vec4: for every number that comes in, its share in all that go out, so that threads side by side
+// read side by side; then what is added
 const W1 = 0u;                                    // 9 (12) -> 96
 const B1 = 288u; const W2 = 312u;                 // 96 -> 96
 const B2 = 2616u; const N1 = 2640u; const N1B = 2664u; const WP = 2688u;
@@ -223,40 +247,13 @@ const BPJ = 4992u; const N2 = 5016u; const N2B = 5040u; const W3 = 5064u;   // 9
 const B3 = 14280u; const W4 = 14376u;             // 384 -> 96
 const B4 = 23592u; const NO = 23616u; const NOB = 23640u; const D1 = 23664u;
 const BD1 = 25968u; const D2 = 25992u;            // 96 -> 3 (4)
-const BD2 = 26088u; const C1 = 26089u; const BC1 = 28393u; const C2 = 28417u; const BC2 = 28513u;
+const BD2 = 26088u; const C1 = 26092u; const BC1 = 28396u; const C2 = 28420u; const BC2 = 28516u;   // a block starts at a multiple of 4
+fn row(q: u32) -> H4 { return w[q]; }
+fn block(q: u32, n: u32) -> H44 { return H44(w[q], w[q + n], w[q + 2u * n], w[q + 3u * n]); }
 fn silu(x: H4) -> H4 { return x / (H(1.0) + exp(-x)); }
 fn gelu(y: H4) -> H4 {
     let x = vec4f(y); let q = abs(x) * 0.70710678; let r = 1.0 / (1.0 + 0.3275911 * q);
     let e = 1.0 - ((((1.061405429 * r - 1.453152027) * r + 1.421413741) * r - 0.284496736) * r + 0.254829592) * r * exp(-q * q); return H4(0.5 * x * (1.0 + sign(x) * e));
-}
-struct Eight { r: array<H4, 8> }
-fn from_features(w0: u32, o: u32, grp: u32) -> Eight {
-    var c: Eight; var q = w0 + 12u * o; var i = 3u * B * grp;
-    for (var k = 0u; k < 3u; k++) {
-        let b = H44(w[q], w[q + 1u], w[q + 2u], w[q + 3u]); q += 4u;
-        c.r[0] += b * xb[i + 0u]; c.r[1] += b * xb[i + 3u]; c.r[2] += b * xb[i + 6u]; c.r[3] += b * xb[i + 9u]; c.r[4] += b * xb[i + 12u]; c.r[5] += b * xb[i + 15u]; c.r[6] += b * xb[i + 18u]; c.r[7] += b * xb[i + 21u]; i++;
-    } return c;
-}
-fn from_a(w0: u32, o: u32, grp: u32) -> Eight {
-    var c: Eight; var q = w0 + 96u * o; var i = 24u * B * grp;
-    for (var k = 0u; k < 24u; k++) {
-        let b = H44(w[q], w[q + 1u], w[q + 2u], w[q + 3u]); q += 4u;
-        c.r[0] += b * xa[i + 0u]; c.r[1] += b * xa[i + 24u]; c.r[2] += b * xa[i + 48u]; c.r[3] += b * xa[i + 72u]; c.r[4] += b * xa[i + 96u]; c.r[5] += b * xa[i + 120u]; c.r[6] += b * xa[i + 144u]; c.r[7] += b * xa[i + 168u]; i++;
-    } return c;
-}
-fn from_mean(w0: u32, o: u32, grp: u32) -> Eight {
-    var c: Eight; var q = w0 + 96u * o; var i = 24u * B * grp;
-    for (var k = 0u; k < 24u; k++) {
-        let b = H44(w[q], w[q + 1u], w[q + 2u], w[q + 3u]); q += 4u;
-        c.r[0] += b * hid[i + 0u]; c.r[1] += b * hid[i + 24u]; c.r[2] += b * hid[i + 48u]; c.r[3] += b * hid[i + 72u]; c.r[4] += b * hid[i + 96u]; c.r[5] += b * hid[i + 120u]; c.r[6] += b * hid[i + 144u]; c.r[7] += b * hid[i + 168u]; i++;
-    } return c;
-}
-fn from_hid(w0: u32, o: u32, grp: u32) -> Eight {
-    var c: Eight; var q = w0 + 384u * o; var i = 96u * B * grp;
-    for (var k = 0u; k < 96u; k++) {
-        let b = H44(w[q], w[q + 1u], w[q + 2u], w[q + 3u]); q += 4u;
-        c.r[0] += b * hid[i + 0u]; c.r[1] += b * hid[i + 96u]; c.r[2] += b * hid[i + 192u]; c.r[3] += b * hid[i + 288u]; c.r[4] += b * hid[i + 384u]; c.r[5] += b * hid[i + 480u]; c.r[6] += b * hid[i + 576u]; c.r[7] += b * hid[i + 672u]; i++;
-    } return c;
 }
 fn spread(me: vec4f, sq: vec4f) -> vec2f { let mean = dot(me, vec4f(1.0)) / 96.0; return vec2f(mean, 1.0 / sqrt(max(dot(sq, vec4f(1.0)) / 96.0 - mean * mean, 0.0) + 1e-5)); }
 fn spread_a(r: u32) { var me = vec4f(0.0); var sq = vec4f(0.0); for (var k = 0u; k < 24u; k++) { let x = vec4f(xa[24u * r + k]); me += x; sq += x * x; } st[r] = spread(me, sq); }
@@ -265,6 +262,7 @@ fn evened(x: H4, r: u32, scale: H4, add: H4) -> H4 { return H4((vec4f(x) - st[r]
 fn soft(x: vec3f) -> vec3f { return 10.0 * tanh(clamp(x * 0.1, vec3f(-15.0), vec3f(15.0))); }
 fn hold(i: u32) -> u32 { return 24u * i; }
 fn view(i: u32) -> u32 { return 24u * (u.n + i); }
+fn onto(j: u32, count: u32, first: u32, o: u32, x: H4, keep: bool) -> H4 { if (j >= count) { return H4(0.0); } let y = h[hold(first + j) + o] + x; if (keep) { h[hold(first + j) + o] = y; } return y; }
 
 @compute @workgroup_size(T) fn encode(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l: u32) {
     let ch = u.t_chunk + 3u * wg.x; let first = t[ch]; let count = t[ch + 1u]; let c = t[ch + 2u];
@@ -274,13 +272,21 @@ fn view(i: u32) -> u32 { return 24u * (u.n + i); }
         xb[3u * l] = H4(vec4f(g, lg.x)); xb[3u * l + 1u] = H4(vec4f(lg.yz, lu.xy)); xb[3u * l + 2u] = H4(vec4f(lu.z, 0.0, 0.0, 0.0));
     }
     workgroupBarrier();
-    for (var k = l; k < 3u * ROWS; k += T) { let o = k % 24u; let gr = B * (k / 24u); let c8 = from_features(W1, o, k / 24u); let b = w[B1 + o]; for (var r = 0u; r < B; r++) { xa[24u * (gr + r) + o] = silu(c8.r[r] + b); } }
+    for (var k = l; k < 24u * ROWS / B; k += T) {
+        let o = k % 24u; let gr = B * (k / 24u); var q = W1 + o; var i = 3u * gr; let end = i + 3u; each<var c# = vec4f(0.0); >each
+        while (i < end) { let b0 = block(q + 0u, 24u); let b1 = block(q + 96u, 24u); let b2 = block(q + 192u, 24u); each<c# += vec4f(b0 * xb[i + #u * 3u + 0u] + b1 * xb[i + #u * 3u + 1u] + b2 * xb[i + #u * 3u + 2u]); >each q += 288u; i += 3u; }
+        let b = row(B1 + o); each<xa[24u * (gr + #u) + o] = silu(H4(c#) + b); >each
+    }
     workgroupBarrier();
-    for (var k = l; k < 3u * ROWS; k += T) { let o = k % 24u; let gr = B * (k / 24u); let c8 = from_a(W2, o, k / 24u); let b = w[B2 + o]; for (var r = 0u; r < B; r++) { xb[24u * (gr + r) + o] = c8.r[r] + b; } }
+    for (var k = l; k < 24u * ROWS / B; k += T) {
+        let o = k % 24u; let gr = B * (k / 24u); var q = W2 + o; var i = 24u * gr; let end = i + 24u; each<var c# = vec4f(0.0); >each
+        while (i < end) { let b0 = block(q + 0u, 24u); let b1 = block(q + 96u, 24u); let b2 = block(q + 192u, 24u); let b3 = block(q + 288u, 24u); each<c# += vec4f(b0 * xa[i + #u * 24u + 0u] + b1 * xa[i + #u * 24u + 1u] + b2 * xa[i + #u * 24u + 2u] + b3 * xa[i + #u * 24u + 3u]); >each q += 384u; i += 4u; }
+        let b = row(B2 + o); each<xb[24u * (gr + #u) + o] = H4(c#) + b; >each
+    }
     workgroupBarrier();
     if (l < ROWS) { spread_b(l); }
     workgroupBarrier();
-    for (var k = l; k < 24u * count; k += T) { let r = k / 24u; let o = k % 24u; let x = xb[k]; h[hold(first + r) + o] = x; h[view(first + r) + o] = evened(x, r, w[N1 + o], w[N1B + o]); }
+    for (var k = l; k < 24u * count; k += T) { let r = k / 24u; let o = k % 24u; let x = xb[k]; h[hold(first + r) + o] = x; h[view(first + r) + o] = evened(x, r, row(N1 + o), row(N1B + o)); }
 }
 @compute @workgroup_size(T) fn think(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l: u32) {
     let ch = u.t_chunk + 3u * wg.x; let first = t[ch]; let count = t[ch + 1u];
@@ -290,37 +296,53 @@ fn view(i: u32) -> u32 { return 24u * (u.n + i); }
         hid[k] = H4(q);
     }
     workgroupBarrier();
-    for (var k = l; k < 3u * ROWS; k += T) { let o = k % 24u; let gr = B * (k / 24u); let c8 = from_mean(WP, o, k / 24u); let b = w[BPJ + o]; for (var r = 0u; r < B; r++) { let j = gr + r; var x = H4(0.0); if (j < count) { x = h[hold(first + j) + o] + c8.r[r] + b; h[hold(first + j) + o] = x; } xa[24u * j + o] = x; } }
+    for (var k = l; k < 24u * ROWS / B; k += T) {
+        let o = k % 24u; let gr = B * (k / 24u); var q = WP + o; var i = 24u * gr; let end = i + 24u; each<var c# = vec4f(0.0); >each
+        while (i < end) { let b0 = block(q + 0u, 24u); let b1 = block(q + 96u, 24u); let b2 = block(q + 192u, 24u); let b3 = block(q + 288u, 24u); each<c# += vec4f(b0 * hid[i + #u * 24u + 0u] + b1 * hid[i + #u * 24u + 1u] + b2 * hid[i + #u * 24u + 2u] + b3 * hid[i + #u * 24u + 3u]); >each q += 384u; i += 4u; }
+        let b = row(BPJ + o); each<xa[24u * (gr + #u) + o] = onto(gr + #u, count, first, o, H4(c#) + b, true); >each
+    }
     workgroupBarrier();
     if (l < ROWS) { spread_a(l); }
     workgroupBarrier();
-    for (var k = l; k < 24u * ROWS; k += T) { let r = k / 24u; let o = k % 24u; xa[k] = evened(xa[k], r, w[N2 + o], w[N2B + o]); }
+    for (var k = l; k < 24u * ROWS; k += T) { let r = k / 24u; let o = k % 24u; xa[k] = evened(xa[k], r, row(N2 + o), row(N2B + o)); }
     workgroupBarrier();
-    for (var k = l; k < 12u * ROWS; k += T) { let o = k % 96u; let gr = B * (k / 96u); let c8 = from_a(W3, o, k / 96u); let b = w[B3 + o]; for (var r = 0u; r < B; r++) { hid[96u * (gr + r) + o] = gelu(c8.r[r] + b); } }
+    for (var k = l; k < 96u * ROWS / B; k += T) {
+        let o = k % 96u; let gr = B * (k / 96u); var q = W3 + o; var i = 24u * gr; let end = i + 24u; each<var c# = vec4f(0.0); >each
+        while (i < end) { let b0 = block(q + 0u, 96u); let b1 = block(q + 384u, 96u); let b2 = block(q + 768u, 96u); let b3 = block(q + 1152u, 96u); each<c# += vec4f(b0 * xa[i + #u * 24u + 0u] + b1 * xa[i + #u * 24u + 1u] + b2 * xa[i + #u * 24u + 2u] + b3 * xa[i + #u * 24u + 3u]); >each q += 1536u; i += 4u; }
+        let b = row(B3 + o); each<hid[96u * (gr + #u) + o] = gelu(H4(c#) + b); >each
+    }
     workgroupBarrier();
-    for (var k = l; k < 3u * ROWS; k += T) { let o = k % 24u; let gr = B * (k / 24u); let c8 = from_hid(W4, o, k / 24u); let b = w[B4 + o]; for (var r = 0u; r < B; r++) { let j = gr + r; var x = H4(0.0); if (j < count) { x = h[hold(first + j) + o] + c8.r[r] + b; } xa[24u * j + o] = x; } }
+    for (var k = l; k < 24u * ROWS / B; k += T) {
+        let o = k % 24u; let gr = B * (k / 24u); var q = W4 + o; var i = 96u * gr; let end = i + 96u; each<var c# = vec4f(0.0); >each
+        while (i < end) { let b0 = block(q + 0u, 24u); let b1 = block(q + 96u, 24u); let b2 = block(q + 192u, 24u); let b3 = block(q + 288u, 24u); each<c# += vec4f(b0 * hid[i + #u * 96u + 0u] + b1 * hid[i + #u * 96u + 1u] + b2 * hid[i + #u * 96u + 2u] + b3 * hid[i + #u * 96u + 3u]); >each q += 384u; i += 4u; }
+        let b = row(B4 + o); each<xa[24u * (gr + #u) + o] = onto(gr + #u, count, first, o, H4(c#) + b, false); >each
+    }
     workgroupBarrier();
     if (l < ROWS) { spread_a(l); }
     workgroupBarrier();
-    for (var k = l; k < 24u * ROWS; k += T) { let r = k / 24u; let o = k % 24u; xa[k] = evened(xa[k], r, w[NO + o], w[NOB + o]); }
+    for (var k = l; k < 24u * ROWS; k += T) { let r = k / 24u; let o = k % 24u; xa[k] = evened(xa[k], r, row(NO + o), row(NOB + o)); }
     workgroupBarrier();
     if (l < 24u) { var q = vec4f(0.0); for (var r = 0u; r < count; r++) { q += vec4f(xa[24u * r + l]); } s[s_pool(wg.x) + l] = q; }
-    for (var k = l; k < 3u * ROWS; k += T) { let o = k % 24u; let gr = B * (k / 24u); let c8 = from_a(D1, o, k / 24u); let b = w[BD1 + o]; for (var r = 0u; r < B; r++) { hid[24u * (gr + r) + o] = silu(c8.r[r] + b); } }
+    for (var k = l; k < 24u * ROWS / B; k += T) {
+        let o = k % 24u; let gr = B * (k / 24u); var q = D1 + o; var i = 24u * gr; let end = i + 24u; each<var c# = vec4f(0.0); >each
+        while (i < end) { let b0 = block(q + 0u, 24u); let b1 = block(q + 96u, 24u); let b2 = block(q + 192u, 24u); let b3 = block(q + 288u, 24u); each<c# += vec4f(b0 * xa[i + #u * 24u + 0u] + b1 * xa[i + #u * 24u + 1u] + b2 * xa[i + #u * 24u + 2u] + b3 * xa[i + #u * 24u + 3u]); >each q += 384u; i += 4u; }
+        let b = row(BD1 + o); each<hid[24u * (gr + #u) + o] = silu(H4(c#) + b); >each
+    }
     workgroupBarrier();
-    if (l < count) { var q = w[BD2]; for (var k = 0u; k < 24u; k++) { let j = D2 + 4u * k; q += H44(w[j], w[j + 1u], w[j + 2u], w[j + 3u]) * hid[24u * l + k]; } s[at(DIR, first + l)] = vec4f(tanh(clamp(vec3f(q.xyz), vec3f(-15.0), vec3f(15.0))), 0.0); }
+    if (l < count) { var q = row(BD2); for (var k = 0u; k < 24u; k++) { let j = D2 + 4u * k; q += block(j, 1u) * hid[24u * l + k]; } s[at(DIR, first + l)] = vec4f(tanh(clamp(vec3f(q.xyz), vec3f(-15.0), vec3f(15.0))), 0.0); }
 }
 var<workgroup> pa: array<vec4f, 192>;
-fn full(j: u32) -> mat4x4f { return mat4x4f(vec4f(w[j]), vec4f(w[j + 1u]), vec4f(w[j + 2u]), vec4f(w[j + 3u])); }
+fn full(j: u32, n: u32) -> mat4x4f { let b = block(j, n); return mat4x4f(vec4f(b[0]), vec4f(b[1]), vec4f(b[2]), vec4f(b[3])); }
 @compute @workgroup_size(192) fn pace(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l: u32) {
     let c = u.t_comp + 4u * wg.x; let first = t[c + 2u]; let count = t[c + 3u]; let o = l % 24u; var q = vec4f(0.0);
     for (var k = l / 24u; k < count; k += 8u) { q += s[s_pool(first + k) + o]; } pa[l] = q;
     workgroupBarrier();
     if (l < 24u) { var r = vec4f(0.0); for (var k = 0u; k < 8u; k++) { r += pa[24u * k + l]; } pa[l] = r * m[u.m_comp + wg.x].y; }
     workgroupBarrier();
-    if (l < 24u) { var r = vec4f(w[BC1 + l]); for (var k = 0u; k < 24u; k++) { r += full(C1 + 96u * l + 4u * k) * pa[k]; } pa[24u + l] = r / (1.0 + exp(-r)); }
+    if (l < 24u) { var r = vec4f(row(BC1 + l)); for (var k = 0u; k < 24u; k++) { r += full(C1 + l + 96u * k, 24u) * pa[k]; } pa[24u + l] = r / (1.0 + exp(-r)); }
     workgroupBarrier();
     if (l == 0u) {
-        var r = vec4f(w[BC2]); for (var k = 0u; k < 24u; k++) { r += full(C2 + 4u * k) * pa[24u + k]; }
+        var r = vec4f(row(BC2)); for (var k = 0u; k < 24u; k++) { r += full(C2 + 4u * k, 1u) * pa[24u + k]; }
         let q2 = min(s[s_scale(wg.x)].xyz, vec3f(u.max_log)) + 2.0 * tanh(clamp(r.xyz * 0.5, vec3f(-15.0), vec3f(15.0))) - 1.0; s[s_scale(wg.x)] = vec4f(max(q2, vec3f(-20.0)), 0.0);
     }
 }
@@ -353,9 +375,9 @@ fn clip(i: u32, x: vec3f, d: vec3f, n: vec3f, q: vec3f, eps: f32) {
     if (k < 1.0) { atomicMin(&a[a_part(i)], bitcast<u32>(k)); }
 }
 fn go(i: u32) -> vec3f { return s[at(PROP, i)].xyz - s[i].xyz; }
-@compute @workgroup_size(64) fn clip_vt(@builtin(global_invocation_id) id: vec3u) {
-    if (id.x >= min(atomicLoad(&a[NVT]), u.cap_vt)) { return; }
-    let k = p_vt(id.x); let v = p[k]; let f = face(p[k + 1u]); let q = cand(v); let x = cand(f.x); let y = cand(f.y); let z = cand(f.z); let dv = go(v); let d0 = go(f.x); let d1 = go(f.y); let d2 = go(f.z);
+fn clip_vt(i: u32) {
+    if (i >= min(atomicLoad(&a[NVT]), u.cap_vt)) { return; }
+    let k = p[p_vt(i)]; let v = k.x; let f = k.yzw; let q = cand(v); let x = cand(f.x); let y = cand(f.y); let z = cand(f.z); let dv = go(v); let d0 = go(f.x); let d1 = go(f.y); let d2 = go(f.z);
     let far = length(dv) + max(length(d0), max(length(d1), length(d2))); let gap = max(max(min(x, min(y, z)) - q, q - max(x, max(y, z))), vec3f(0.0)); if (dot(gap, gap) > far * far * 1.2 + 1e-9) { return; }
     let eps = max(eps_of(q), eps_of(x)); up[0] = q; un[0] = x; un[1] = y; un[2] = z; kp = 1u; kn = 3u; var b = either(q - close_tri(x, y, z, q).at);
     if (b.gap < 2.0 * eps) { let n = upright(y - x, z - x); b = better(b, n); b = better(b, cross(n, y - x)); b = better(b, cross(n, z - x)); b = better(b, cross(n, z - y)); }
@@ -363,9 +385,9 @@ fn go(i: u32) -> vec3f { return s[at(PROP, i)].xyz - s[i].xyz; }
     let n = b.n; let c = place_plane(b, max(-dot(n, dv), 0.0), max(0.0, max(dot(n, d0), max(dot(n, d1), dot(n, d2)))), eps);
     clip(v, q, dv, n, c, eps); clip(f.x, x, d0, -n, c, eps); clip(f.y, y, d1, -n, c, eps); clip(f.z, z, d2, -n, c, eps);
 }
-@compute @workgroup_size(64) fn clip_ee(@builtin(global_invocation_id) id: vec3u) {
-    if (id.x >= min(atomicLoad(&a[NEE]), u.cap_ee)) { return; }
-    let k = p_ee(id.x); let e = edge(p[k]); let f = edge(p[k + 1u]); let a0 = cand(e.x); let a1 = cand(e.y); let b0 = cand(f.x); let b1 = cand(f.y); let da0 = go(e.x); let da1 = go(e.y); let db0 = go(f.x); let db1 = go(f.y);
+fn clip_ee(i: u32) {
+    if (i >= min(atomicLoad(&a[NEE]), u.cap_ee)) { return; }
+    let k = p[p_ee(i)]; let e = k.xy; let f = k.zw; let a0 = cand(e.x); let a1 = cand(e.y); let b0 = cand(f.x); let b1 = cand(f.y); let da0 = go(e.x); let da1 = go(e.y); let db0 = go(f.x); let db1 = go(f.y);
     let far = max(length(da0), length(da1)) + max(length(db0), length(db1)); let gap = max(max(min(a0, a1) - max(b0, b1), min(b0, b1) - max(a0, a1)), vec3f(0.0)); if (dot(gap, gap) > far * far * 1.2 + 1e-9) { return; }
     let eps = max(eps_of(a0), eps_of(b0)); up[0] = a0; up[1] = a1; un[0] = b0; un[1] = b1; kp = 2u; kn = 2u; let h = close_edges(a0, a1, b0, b1); let ax = mix(a0, a1, h.x) - mix(b0, b1, h.y); var b = either(ax);
     if (b.gap < 2.0 * eps) {
@@ -375,6 +397,9 @@ fn go(i: u32) -> vec3f { return s[at(PROP, i)].xyz - s[i].xyz; }
     if (b.gap <= 0.0) { return; }
     let n = b.n; let c = place_plane(b, max(0.0, max(-dot(n, da0), -dot(n, da1))), max(0.0, max(dot(n, db0), dot(n, db1))), eps);
     clip(e.x, a0, da0, n, c, eps); clip(e.y, a1, da1, n, c, eps); clip(f.x, b0, db0, -n, c, eps); clip(f.y, b1, db1, -n, c, eps);
+}
+@compute @workgroup_size(64) fn clips(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l: u32) {
+    let f = groups(faces_near()); if (wg.x < f) { clip_vt(64u * wg.x + l); return; } clip_ee(64u * (wg.x - f) + l);
 }
 fn strays(x: vec3f, i: u32) -> bool { let d = x - on_edge(x, s[at(REF, i)].xyz, s[at(AIM, i)].xyz); let r = 0.5 * u.gamma * u.reach; return dot(d, d) > r * r; }
 fn moved(i: u32) -> vec3f {           // as far as it may go: not through a plane, and not away from the way that was searched
@@ -394,9 +419,10 @@ fn pose(step: u32, part: u32) -> u32 { return u.m_pose + 2u * (step * u.parts + 
     let x = s[i].xyz; let v = s[at(V, i)].xyz; let air = s[at(V, i)].w; s[at(X0, i)] = vec4f(x, 0.0); var y = x + u.dt * u.damp * v; var z = y; z.y -= clamp((s[at(PV, i)].y - v.y) * u.dt, 0.0, u.gravity * u.dt * u.dt);
     let pin = t[u.t_pin + i]; if (pin != NONE) { let k = pose(step + 1u, pin); y = turn(m[k], m[u.m_pin + i].xyz) + m[k + 1u].xyz; z = y; s[at(PIN, i)] = vec4f(y, 0.0); }
     s[at(Y, i)] = vec4f(y, 0.0); s[at(PROP, i)] = vec4f(z, 0.0); s[at(AIM, i)] = vec4f(z, 0.0); atomicStore(&a[a_part(i)], ONE);
-    if (u.surface > 0u) { atomicMax(&a[RUSH], bitcast<u32>(length(z - x - drift()))); }
+    if (u.surface > 0u) { atomicMax(&a[RUSH], bitcast<u32>(length(z - x - carried(x)))); }
     // the nearest place on a part, at the end of the step
-    var best = u.far * u.far; var hit = NONE; var bp = vec3f(0.0); var bn = vec3f(0.0); var mu = 0.0; let mat = m[u.m_vert + i];
+    var far = u.far; if (u.surface > 0u) { far = min(far, u.radius + u.reach + 2.0 * length(z - x)); }     // no further than it can get in this step
+    var best = far * far; var hit = NONE; var bp = vec3f(0.0); var bn = vec3f(0.0); var mu = 0.0; let mat = m[u.m_vert + i];
     if (mat.w > 0.0 && pin == NONE) { for (var q = 0u; q < u.parts; q++) {
         let info = m[u.m_part + q]; let root = u32(info.x); let last = u32(info.y); if (root == last) { continue; }
         let k = pose(step + 1u, q); let l = back(m[k], z - m[k + 1u].xyz); var j = root;
@@ -417,37 +443,73 @@ fn pose(step: u32, part: u32) -> u32 { return u.m_pose + 2u * (step * u.parts + 
 }
 @compute @workgroup_size(64) fn finish(@builtin(global_invocation_id) id: vec3u) {
     let i = id.x; if (i == 0u) { atomicAdd(&a[STEP], 1u); } if (i >= u.n) { return; } let v = s[at(V, i)]; s[at(PV, i)] = vec4f(v.xyz, 0.0); let d = s[i].xyz - s[at(X0, i)].xyz; s[at(V, i)] = vec4f(d / u.dt, 0.0);
-    if (u.surface > 0u) { let q = vec3i(round(d * FINE)); atomicAdd(&a[DRIFT], bitcast<u32>(q.x)); atomicAdd(&a[DRIFT + 1u], bitcast<u32>(q.y)); atomicAdd(&a[DRIFT + 2u], bitcast<u32>(q.z)); }
+    if (u.surface > 0u) { carry(s[i].xyz, d); }
 }
 fn cell_of(x: vec3f) -> vec3i { return vec3i(floor(x / u.cell)); }
-fn hash(c: vec3i) -> u32 { return (u32(c.x) * 73856093u ^ u32(c.y) * 19349663u ^ u32(c.z) * 83492791u) & (u.table - 1u); }
-@compute @workgroup_size(256) fn clear(@builtin(global_invocation_id) id: vec3u) { if (id.x < 2u * u.table) { atomicStore(&a[a_vert(id.x)], NONE); } if (id.x == 0u) { atomicStore(&a[NVT], 0u); atomicStore(&a[NEE], 0u); } }
-@compute @workgroup_size(64) fn shift(@builtin(global_invocation_id) id: vec3u) { let i = id.x; if (i >= u.n) { return; } let x = s[i].xyz + drift(); s[i] = vec4f(x, 0.0); s[at(REF, i)] = vec4f(x, 0.0); }
-@compute @workgroup_size(64) fn insert(@builtin(global_invocation_id) id: vec3u) {
-    if (id.x < u.surface) { let v = t[u.t_surface + id.x]; let h = a_vert(hash(cell_of(cand(v)))); atomicStore(&a[a_vnext(v)], atomicExchange(&a[h], v)); }
-    if (id.x < u.edges) { let e = edge(id.x); let h = a_edge(hash(cell_of(0.5 * (cand(e.x) + cand(e.y))))); atomicStore(&a[a_enext(id.x)], atomicExchange(&a[h], id.x)); }
+fn column(y: i32, z: i32) -> u32 { return u32(y) * 19349663u ^ u32(z) * 83492791u; }         // cells in a row along x lie side by side
+fn cell(c: vec3i) -> u32 { return (column(c.y, c.z) + u32(c.x)) & (u.table - 1u); }
+@compute @workgroup_size(256) fn clear(@builtin(global_invocation_id) id: vec3u) { if (id.x < 2u * u.table) { atomicStore(&a[a_cell(id.x)], 0u); } if (id.x < 4u * SPOTS) { atomicStore(&a[a_spot(0u) + id.x], 0u); } if (id.x == 0u) { atomicStore(&a[NVT], 0u); atomicStore(&a[NEE], 0u); } }
+@compute @workgroup_size(64) fn shift(@builtin(global_invocation_id) id: vec3u) { let i = id.x; if (i >= u.n) { return; } let y = s[i].xyz; let x = y + carried(y); s[i] = vec4f(x, 0.0); s[at(REF, i)] = vec4f(x, 0.0); }
+fn middle(e: u32) -> vec3f { let k = edge(e); return 0.5 * (cand(k.x) + cand(k.y)); }
+@compute @workgroup_size(64) fn tally(@builtin(global_invocation_id) id: vec3u) {
+    if (id.x < u.surface) { atomicAdd(&a[a_cell(cell(cell_of(cand(t[u.t_surface + id.x]))))], 1u); }
+    if (id.x < u.edges) { atomicAdd(&a[a_cell(u.table + cell(cell_of(middle(id.x))))], 1u); }
 }
-fn same(x: vec3i, y: vec3f) -> bool { return all(x == cell_of(y)); }        // two cells may share a place in the table
+var<workgroup> run: array<u32, 256>;
+fn add_up(l: u32) { for (var d = 1u; d < 256u; d *= 2u) { let v = select(0u, run[l - d], l >= d); workgroupBarrier(); run[l] += v; workgroupBarrier(); } }
+@compute @workgroup_size(256) fn runs(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l: u32) {
+    let i = a_cell(256u * wg.x + l); let n = atomicLoad(&a[i]); run[l] = n; workgroupBarrier(); add_up(l); atomicStore(&a[i], run[l] - n); if (l == 255u) { atomicStore(&a[a_run(wg.x)], run[l]); }
+}
+@compute @workgroup_size(256) fn runs_of_runs(@builtin(local_invocation_index) l: u32) { let k = 2u * u.table / 256u; var n = 0u; if (l < k) { n = atomicLoad(&a[a_run(l)]); } run[l] = n; workgroupBarrier(); add_up(l); if (l < k) { atomicStore(&a[a_run(l)], run[l] - n); } }
+fn take(c: u32) -> u32 { return atomicAdd(&a[a_cell(c)], 1u) + atomicLoad(&a[a_run(c >> 8u)]); }
+@compute @workgroup_size(64) fn insert(@builtin(global_invocation_id) id: vec3u) {
+    if (id.x < u.surface) { let v = t[u.t_surface + id.x]; let x = cand(v); s[s_near(take(cell(cell_of(x))))] = vec4f(x, bitcast<f32>(v)); }
+    if (id.x < u.edges) { let e = edge(id.x); let k = s_near(u.surface + 2u * (take(u.table + cell(cell_of(middle(id.x)))) - u.surface)); s[k] = vec4f(cand(e.x), bitcast<f32>(e.x)); s[k + 1u] = vec4f(cand(e.y), bitcast<f32>(e.y)); }
+}
+fn upper(c: u32) -> u32 { return atomicLoad(&a[a_cell(c)]) + atomicLoad(&a[a_run(c >> 8u)]); }              // where a cell's own end
+fn lower(c: u32) -> u32 { if ((c & 255u) == 0u) { return atomicLoad(&a[a_run(c >> 8u)]); } return upper(c - 1u); }
 fn rush() -> f32 { return bitcast<f32>(atomicLoad(&a[RUSH])); }
 fn upto(lo: vec3i, hi: vec3i) -> vec3i { if (any(hi > lo + 7)) { atomicAdd(&a[LOST], 65536u); } return min(hi, lo + 7); }
 // Two pieces may come together in this step if they are nearer than the reach and what both of them go.
+struct Look { x: vec3f, y: vec3f, z: vec3f, own: f32, least: vec3f, most: vec3f, rush: f32, ids: vec3u, row: vec2i }
+fn try_vt(q: Look, it: vec4f) {
+    let v = bitcast<u32>(it.w); if (v == q.ids.x || v == q.ids.y || v == q.ids.z) { return; } let d = it.xyz - close_tri(q.x, q.y, q.z, it.xyz).at; let r = q.own + length(go(v));
+    if (dot(d, d) < r * r) { let n = atomicAdd(&a[NVT], 1u); if (n < u.cap_vt) { p[p_vt(n)] = vec4u(v, q.ids); } }
+}
+fn try_ee(q: Look, i: u32) {              // each two once: only edges whose middle lies further along x
+    let b0 = s[s_near(i)]; let b1 = s[s_near(i + 1u)]; let m = 0.5 * (b0.xyz + b1.xyz); if (any(m < q.least) || any(m > q.most)) { return; }
+    let f = vec2u(bitcast<u32>(b0.w), bitcast<u32>(b1.w)); if ((m.x == q.least.x && f.x < q.ids.x) || f.x == q.ids.x || f.x == q.ids.y || f.y == q.ids.x || f.y == q.ids.y) { return; }         // not what hangs together
+    let gap = max(max(min(b0.xyz, b1.xyz) - max(q.x, q.y), min(q.x, q.y) - max(b0.xyz, b1.xyz)), vec3f(0.0)); let far = q.own + q.rush; if (dot(gap, gap) >= far * far) { return; }
+    let h = close_edges(q.x, q.y, b0.xyz, b1.xyz); let d = mix(q.x, q.y, h.x) - mix(b0.xyz, b1.xyz, h.y); let dd = dot(d, d); if (dd >= far * far) { return; }
+    let c = cell_of(m); if (c.y != q.row.x || c.z != q.row.y) { return; } let r = q.own + max(length(go(f.x)), length(go(f.y)));
+    if (dd < r * r) { let n = atomicAdd(&a[NEE], 1u); if (n < u.cap_ee) { p[p_ee(n)] = vec4u(q.ids.xy, f); } }
+}
+fn look(what: Look, edges: bool) {
+    var q = what;
+    let lo = cell_of(q.least); let hi = upto(lo, cell_of(q.most)); let wide = u32(hi.x - lo.x) + 1u; let base = select(0u, u.table, edges);
+    for (var k = lo.z; k <= hi.z; k++) { for (var j = lo.y; j <= hi.y; j++) {
+        q.row = vec2i(j, k); let c0 = cell(vec3i(lo.x, j, k)); let c1 = c0 + wide;                                                // a row of cells, or two pieces of one where the table ends
+        for (var piece = 0u; piece < 2u; piece++) {
+            var from_ = c0; var to = min(c1, u.table); if (piece == 1u) { if (c1 <= u.table) { break; } from_ = 0u; to = c1 - u.table; }
+            let end = upper(base + to - 1u);
+            for (var i = lower(base + from_); i < end; i++) {
+                if (edges) { try_ee(q, u.surface + 2u * (i - u.surface)); continue; }
+                let it = s[s_near(i)]; if (any(it.xyz < q.least) || any(it.xyz > q.most)) { continue; } let c = cell_of(it.xyz); if (c.y != j || c.z != k) { continue; }
+                try_vt(q, it);
+            }
+        } } }
+}
 @compute @workgroup_size(64) fn search_vt(@builtin(global_invocation_id) id: vec3u) {
     if (id.x >= u.faces) { return; } let f = face(id.x); let x = cand(f.x); let y = cand(f.y); let z = cand(f.z); let own = u.reach + max(length(go(f.x)), max(length(go(f.y)), length(go(f.z)))); let far = own + rush();
-    let lo = cell_of(min(x, min(y, z)) - far); let hi = upto(lo, cell_of(max(x, max(y, z)) + far));
-    for (var i = lo.x; i <= hi.x; i++) { for (var j = lo.y; j <= hi.y; j++) { for (var k = lo.z; k <= hi.z; k++) { let c = vec3i(i, j, k); var v = atomicLoad(&a[a_vert(hash(c))]);
-        while (v != NONE) { let q = cand(v);
-            if (v != f.x && v != f.y && v != f.z && same(c, q)) { let d = q - close_tri(x, y, z, q).at; let r = own + length(go(v)); if (dot(d, d) < r * r) { let n = atomicAdd(&a[NVT], 1u); if (n < u.cap_vt) { p[p_vt(n)] = v; p[p_vt(n) + 1u] = id.x; } } }
-            v = atomicLoad(&a[a_vnext(v)]); } } } }
+    look(Look(x, y, z, own, min(x, min(y, z)) - far, max(x, max(y, z)) + far, rush(), f, vec2i(0)), false);
 }
 @compute @workgroup_size(64) fn search_ee(@builtin(global_invocation_id) id: vec3u) {
-    if (id.x >= u.edges) { return; } let e = edge(id.x); let x = cand(e.x); let y = cand(e.y); let own = u.reach + max(length(go(e.x)), length(go(e.y))); let far = own + rush() + u.half_edge; let lo = cell_of(min(x, y) - far); let hi = upto(lo, cell_of(max(x, y) + far));
-    for (var i = lo.x; i <= hi.x; i++) { for (var j = lo.y; j <= hi.y; j++) { for (var k = lo.z; k <= hi.z; k++) { let c = vec3i(i, j, k); var o = atomicLoad(&a[a_edge(hash(c))]);
-        while (o != NONE) { if (o > id.x) { let f = edge(o); let b0 = cand(f.x); let b1 = cand(f.y);
-            if (all(vec2(f.x, f.x) != e) && all(vec2(f.y, f.y) != e) && same(c, 0.5 * (b0 + b1))) { let h = close_edges(x, y, b0, b1); let d = mix(x, y, h.x) - mix(b0, b1, h.y); let r = own + max(length(go(f.x)), length(go(f.y))); if (dot(d, d) < r * r) { let n = atomicAdd(&a[NEE], 1u); if (n < u.cap_ee) { p[p_ee(n)] = id.x; p[p_ee(n) + 1u] = o; } } } }
-            o = atomicLoad(&a[a_enext(o)]); } } } }
+    if (id.x >= u.edges) { return; } let e = edge(id.x); let x = cand(e.x); let y = cand(e.y); let own = u.reach + max(length(go(e.x)), length(go(e.y))); let far = own + rush() + u.half_edge;
+    var least = min(x, y) - far; least.x = middle(id.x).x;
+    look(Look(x, y, y, own, least, max(x, y) + far, rush(), vec3u(e, NONE), vec2i(0)), true);
 }
 @compute @workgroup_size(1) fn plan() {
     let nv = atomicLoad(&a[NVT]); let ne = atomicLoad(&a[NEE]); if (nv > u.cap_vt || ne > u.cap_ee) { atomicAdd(&a[LOST], 65536u); }
-    todo[0] = (min(nv, u.cap_vt) + 63u) / 64u; todo[1] = 1u; todo[2] = 1u; todo[3] = (min(ne, u.cap_ee) + 63u) / 64u; todo[4] = 1u; todo[5] = 1u;
-    atomicStore(&a[RUSH], 0u); atomicStore(&a[DRIFT], 0u); atomicStore(&a[DRIFT + 1u], 0u); atomicStore(&a[DRIFT + 2u], 0u);
+    let g = groups(faces_near()) + groups(edges_near()); todo[0] = g; todo[1] = 1u; todo[2] = 1u; todo[3] = groups(elements()) + g; todo[4] = 1u; todo[5] = 1u;
+    atomicMax(&a[RUSH + 1u], atomicLoad(&a[RUSH])); atomicStore(&a[RUSH], 0u);
 }

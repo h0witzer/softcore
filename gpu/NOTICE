@@ -16,3 +16,5 @@ adapted from Newton:
 What was changed: written anew for WebGPU; threads along the warp and the weft, battens and seams, and air were
 added; each point may stray from its own way through the step rather than from where it started; the search
 for what may touch is ours; parts press on cloth with points along their sharp edges too.
+
+net/cloth.net is their checkpoint of 2026-12-08, changed by training it further (net/README.md).

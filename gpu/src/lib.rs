@@ -17,6 +17,13 @@ pub use parts::Part;
 use bytemuck::{Pod, Zeroable};
 use std::borrow::Cow;
 
+/// The network: NeDO's own, trained on for thin cloth, battens and rubber (gpu/net/README.md).
+pub const NET: &[u8] = include_bytes!("../net/cloth.net");
+
+fn from_half(h: u16) -> f32 {
+    let (sign, e, f) = (if h >> 15 == 1 { -1.0 } else { 1.0 }, (h >> 10 & 31) as i32, (h & 1023) as f32);
+    sign * if e == 0 { f * 2f32.powi(-24) } else { (1.0 + f / 1024.0) * 2f32.powi(e - 15) }
+}
 /// The nearest number of 16 bits; the network's numbers are all of a middling size.
 fn to_half(x: f32) -> u16 {
     let (b, a) = (x.to_bits(), x.abs()); let sign = (b >> 16 & 0x8000) as u16; if a >= 65520.0 { return sign | 0x7c00; }
@@ -85,10 +92,10 @@ struct Sizes {
     t_tri: u32, t_hinge: u32, t_rod: u32, t_sewn: u32, t_tet: u32, t_at: u32, t_corner: u32, t_near: u32, t_link: u32, t_chunk: u32, t_slice: u32, t_comp: u32,
     t_edge: u32, t_face: u32, t_pin: u32, t_surface: u32, m_tri: u32, m_hinge: u32, m_rod: u32, m_sewn: u32, m_tet: u32, m_vert: u32, m_pin: u32, m_pose: u32,
     m_part: u32, m_node: u32, m_skin: u32, m_comp: u32, parts: u32, table: u32, cap_vt: u32, cap_ee: u32,
-    dt: f32, damp: f32, gravity: f32, radius: f32, stiff: f32, reach: f32, gamma: f32, slip: f32, cell: f32, half_edge: f32, max_log: f32, far: f32, wind: [f32; 4],
+    dt: f32, damp: f32, gravity: f32, radius: f32, stiff: f32, reach: f32, gamma: f32, slip: f32, cell: f32, half_edge: f32, max_log: f32, far: f32, wind: [f32; 4], block: f32, corners: u32, _rest: [f32; 2],
 }
 
-const STEPS: [&str; 21] = ["elements", "press_vt", "press_ee", "gather", "level", "encode", "think", "pace", "propose", "clip_vt", "clip_ee", "settle", "settle_first", "predict", "finish", "clear", "insert", "search_vt", "search_ee", "plan", "shift"];
+const STEPS: [&str; 21] = ["forces", "gather", "level", "encode", "think", "pace", "propose", "clips", "settle", "settle_first", "predict", "finish", "clear", "insert", "search_vt", "search_ee", "plan", "shift", "tally", "runs", "runs_of_runs"];
 
 pub struct Solver {
     device: wgpu::Device, queue: wgpu::Queue, sizes: Sizes, set: Settings,
@@ -100,13 +107,20 @@ pub struct Solver {
 struct Clock { set: wgpu::QuerySet, raw: wgpu::Buffer, back: wgpu::Buffer, names: Vec<usize> }
 const TICKS: u32 = 4096;
 
+/// Writes out what stands between `each<` and `>each` for every one of `n`, `#` being its number. Loops over rows that a card's
+/// compiler would keep in slow memory become plain numbers that way.
+fn each(text: &str, n: usize) -> String {
+    let mut out = String::new(); let mut rest = text;
+    while let Some(a) = rest.find("each<") { let b = a + rest[a..].find(">each").unwrap(); out.push_str(&rest[..a]); for k in 0..n { out.push_str(&rest[a + 5..b].replace('#', &k.to_string())); } rest = &rest[b + 5..]; } out + rest
+}
 fn four(v: &[f32]) -> [f32; 4] { std::array::from_fn(|i| v.get(i).copied().unwrap_or(0.0)) }
 /// Rows of a list of lists, one after the other: where each starts, then all of them.
 fn rows(lists: &[Vec<u32>]) -> (Vec<u32>, Vec<u32>) { let mut at = vec![0]; let mut all = vec![]; for l in lists { all.extend(l); at.push(all.len() as u32); } (at, all) }
 
 impl Solver {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene, net: &[u8], set: Settings) -> Solver {
-        let soft = scene.x.len(); assert!(soft > 0 && net.len() == 16 * 28514);
+        let soft = scene.x.len(); assert!(soft > 0);
+        let net: Vec<f32> = if net.len() == 8 * 28514 { net.chunks(2).map(|b| from_half(u16::from_le_bytes([b[0], b[1]]))).collect() } else { assert_eq!(net.len(), 16 * 28514); bytemuck::pod_collect_to_vec(net) }; let net: &[u8] = bytemuck::cast_slice(&net);
         // where a part is sharper than the cloth can follow with its points, points of the part press on the cloth's faces
         let mut scene = Cow::Borrowed(scene);
         if set.layers && !scene.faces.is_empty() {
@@ -116,8 +130,14 @@ impl Solver {
         }
         let scene = &*scene; let n = scene.x.len();
         // half precision where the card has it, and as many points at a time as its shared memory holds
-        let half = device.features().contains(wgpu::Features::SHADER_F16); let size = if half { 8 } else { 16 }; let rows_ = (device.limits().max_compute_workgroup_storage_size as usize / (120 * size + 8)).min(std::env::var("ROWS").map_or(32, |r| r.parse().unwrap())) / 8 * 8;
-        let net: Vec<u8> = if half { bytemuck::cast_slice::<u8, f32>(net).iter().flat_map(|x| to_half(*x).to_le_bytes()).collect() } else { net.to_vec() };
+        let half = device.features().contains(wgpu::Features::SHADER_F16); let size = if half { 8 } else { 16 }; let rows_ = (device.limits().max_compute_workgroup_storage_size as usize / (120 * size + 8)).min(16) / 8 * 8;
+        // the file has 4 x 4 blocks, for every four numbers out all that come in; the card wants them the other way round
+        let mut net: Vec<[f32; 4]> = bytemuck::pod_collect_to_vec(&[&net[..16 * 26089], &[0; 48][..], &net[16 * 26089..], &[0; 48][..]].concat()[..]);
+        for (at, ins, outs) in [(0, 3, 24), (312, 24, 24), (2688, 24, 24), (5064, 24, 96), (14376, 96, 24), (23664, 24, 24), (26092, 24, 24)] {
+            let was = net[at..at + 4 * ins * outs].to_vec(); for o in 0..outs { for k in 0..4 * ins { net[at + k * outs + o] = was[4 * ins * o + k]; } }
+        }
+        let net: Vec<u8> = if half { net.iter().flatten().flat_map(|x| to_half(*x).to_le_bytes()).collect() } else { bytemuck::cast_slice(&net).to_vec() };
+        let (at_once, threads) = (4, 128);      // measured on an RTX 3090
         // pieces that hang together, each its own scale of motion; on the card a piece's points lie together
         let mut root: Vec<u32> = (0..n as u32).collect();
         fn top(r: &mut [u32], mut i: u32) -> u32 { while r[i as usize] != i { r[i as usize] = r[r[i as usize] as usize]; i = r[i as usize]; } i }
@@ -161,16 +181,16 @@ impl Solver {
         z.m_pin = m.len() as u32; m.extend(&on); z.m_comp = m.len() as u32; m.extend(share);
         z.m_part = m.len() as u32; parts::lay(&scene.parts, &mut m, &mut z.m_node, &mut z.m_skin); z.m_pose = m.len() as u32; m.resize(m.len() + 2 * (set.most as usize + 1) * scene.parts.len().max(1), [0.0; 4]);
 
-        z.table = (4 * n as u32).next_power_of_two().max(256); z.cap_vt = 24 * n as u32; z.cap_ee = 48 * n as u32;
+        z.table = (3 * n as u32).next_power_of_two().clamp(256, 32768); z.cap_vt = 24 * n as u32; z.cap_ee = 48 * n as u32;
         z.dt = 1.0 / set.rate; z.damp = set.keep.powf(z.dt); z.gravity = set.gravity; z.radius = set.near; z.stiff = set.stiff; z.reach = set.reach; z.gamma = 0.85; z.slip = 0.01; z.half_edge = 0.6 * length; z.cell = (length + set.reach).max(1e-5);
-        z.max_log = if set.layers { (0.5 * z.gamma * set.reach).ln() } else { 5.0 }; z.far = 0.05; z.wind = [set.wind[0], set.wind[1], set.wind[2], set.air];
+        z.max_log = if set.layers { (0.5 * z.gamma * set.reach).ln() } else { 5.0 }; z.far = 0.05; z.corners = corner; z.block = 6.0 * length.max(0.004); z.wind = [set.wind[0], set.wind[1], set.wind[2], set.air];
 
-        let vec4s = 16 * n + 2 * z.comps as usize + z.slices as usize + 24 * z.chunks as usize + corner as usize; let mut s = vec![[0.0f32; 4]; vec4s];
+        let vec4s = 16 * n + 2 * z.comps as usize + z.slices as usize + 24 * z.chunks as usize + corner as usize + skin.len() + 2 * edges.len(); let mut s = vec![[0.0f32; 4]; vec4s];
         for (k, &i) in order.iter().enumerate() { s[k] = four(&scene.x[i as usize]); } for c in 0..z.comps as usize { s[16 * n + c] = [1e-4f32.ln(), 1e-4f32.ln(), 1e-4f32.ln(), 0.0]; }
         use wgpu::BufferUsages as U;
         let make = |name: &str, bytes: &[u8], usage: U| { let b = device.create_buffer(&wgpu::BufferDescriptor { label: Some(name), size: bytes.len().max(16) as u64, usage: usage | U::COPY_DST, mapped_at_creation: false }); queue.write_buffer(&b, 0, bytes); b };
         let bu = make("sizes", bytemuck::bytes_of(&z), U::UNIFORM); let bs = make("state", bytemuck::cast_slice(&s), U::STORAGE | U::COPY_SRC); let bt = make("joins", bytemuck::cast_slice(&t), U::STORAGE); let bm = make("materials", bytemuck::cast_slice(&m), U::STORAGE); let bw = make("network", &net, U::STORAGE); let bh = make("held in mind", &vec![0u8; 48 * n * size], U::STORAGE);
-        let bp = make("pairs", bytemuck::cast_slice(&vec![0u32; 2 * (z.cap_vt + z.cap_ee) as usize]), U::STORAGE); let ba = make("counts", bytemuck::cast_slice(&vec![0u32; 8 + 5 * n + 2 * z.table as usize + edges.len().max(1)]), U::STORAGE | U::COPY_SRC);
+        let bp = make("pairs", bytemuck::cast_slice(&vec![0u32; 4 * (z.cap_vt + z.cap_ee) as usize]), U::STORAGE); let ba = make("counts", bytemuck::cast_slice(&vec![0u32; 8 + 4 * n + 2 * z.table as usize + 256 + 4 * 4096]), U::STORAGE | U::COPY_SRC);
         let todo = make("todo", bytemuck::cast_slice(&[0u32, 1, 1, 0, 1, 1]), U::STORAGE | U::INDIRECT); let back = device.create_buffer(&wgpu::BufferDescriptor { label: Some("back"), size: 16 * n as u64 + 32, usage: U::MAP_READ | U::COPY_DST, mapped_at_creation: false });
 
         let entry = |i: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry { binding: i, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None }, count: None };
@@ -180,8 +200,8 @@ impl Solver {
         let bind = |l: &wgpu::BindGroupLayout, b: &[&wgpu::Buffer]| device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: l, entries: &b.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect::<Vec<_>>() });
         let group = bind(&l0, &[&bu, &bs, &bt, &bm, &bw, &bp, &ba, &bh]); let plan = bind(&l1, &[&todo]);
         let one = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&l0)], immediate_size: 0 }); let two = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&l0), Some(&l1)], immediate_size: 0 });
-        let what = wgpu::ShaderModuleDescriptor { label: Some("nedo"), source: wgpu::ShaderSource::Wgsl(Cow::Owned(format!("{}const ROWS = {rows_}u;\n{}", if half { "enable f16;\nalias H = f16;\n" } else { "alias H = f32;\n" }, include_str!("nedo.wgsl")))) };
-        let code = if std::env::var("LOOSE").is_ok() { unsafe { device.create_shader_module_trusted(what, wgpu::ShaderRuntimeChecks::unchecked()) } } else { device.create_shader_module(what) };
+        let what = wgpu::ShaderModuleDescriptor { label: Some("nedo"), source: wgpu::ShaderSource::Wgsl(Cow::Owned(format!("{}const ROWS = {rows_}u;\nconst B = {at_once}u;\nconst T = {threads}u;\n{}", if half { "enable f16;\nalias H = f16;\n" } else { "alias H = f32;\n" }, each(include_str!("nedo.wgsl"), at_once)))) };
+        let code = device.create_shader_module(what);
         let pipes = STEPS.iter().map(|name| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(name), layout: Some(if *name == "plan" { &two } else { &one }), module: &code, entry_point: Some(name), compilation_options: wgpu::PipelineCompilationOptions { constants: &[], zero_initialize_workgroup_memory: false }, cache: None })).collect();
         Solver { device: device.clone(), queue: queue.clone(), sizes: z, set, s: bs, a: ba, m: bm, todo, back, group, plan, pipes, place, soft, elements: z.tris + z.hinges + z.rods + z.sewn + z.tets, clock: None }
     }
@@ -192,7 +212,7 @@ impl Solver {
         let z = &self.sizes; assert!(steps <= self.set.most);
         let mut p = vec![]; for k in 0..=steps { for q in 0..z.parts as usize { let (r, x) = pose(k, q); p.push(r); p.push(four(&x)); } }
         if !p.is_empty() { self.queue.write_buffer(&self.m, 16 * z.m_pose as u64, bytemuck::cast_slice(&p)); }
-        self.queue.write_buffer(&self.a, 0, bytemuck::cast_slice(&[0u32, 0, 0, 0]));
+        self.queue.write_buffer(&self.a, 0, bytemuck::cast_slice(&[0u32; 6]));
         let mut e = self.device.create_command_encoder(&Default::default());
         {
             let mut c = e.begin_compute_pass(&Default::default()); c.set_bind_group(0, &self.group, &[]); let mut last = usize::MAX;
@@ -207,14 +227,14 @@ impl Solver {
             for _ in 0..steps {
                 go("predict", by(z.n, 64), None);
                 if layers {
-                    go("clear", by(2 * z.table, 256), None); go("shift", by(z.n, 64), None); go("insert", by(z.n.max(z.edges), 64), None); go("search_vt", by(z.faces, 64), None); go("search_ee", by(z.edges, 64), None); go("plan", 1, None);
-                    go("clip_vt", 0, Some(0)); go("clip_ee", 0, Some(12));
+                    go("shift", by(z.n, 64), None); go("clear", by((2 * z.table).max(4 * 4096), 256), None); let all = by(z.surface.max(z.edges), 64); go("tally", all, None); go("runs", 2 * z.table / 256, None); go("runs_of_runs", 1, None); go("insert", all, None); go("search_vt", by(z.faces, 64), None); go("search_ee", by(z.edges, 64), None); go("plan", 1, None);
+                    go("clips", 0, Some(0));
                 }
                 go("settle_first", by(z.n, 64), None);
                 for _ in 0..self.set.passes {
-                    go("elements", by(self.elements, 64), None); if layers { go("press_vt", 0, Some(0)); go("press_ee", 0, Some(12)); }
+                    go("forces", by(self.elements, 64), if layers { Some(12) } else { None });
                     go("gather", z.slices, None); go("level", z.comps, None); go("encode", z.chunks, None); go("think", z.chunks, None); go("pace", z.comps, None); go("propose", by(z.n, 64), None);
-                    if layers { go("clip_vt", 0, Some(0)); go("clip_ee", 0, Some(12)); }
+                    if layers { go("clips", 0, Some(0)); }
                     go("settle", by(z.n, 64), None);
                 }
                 go("finish", by(z.n, 64), None);
