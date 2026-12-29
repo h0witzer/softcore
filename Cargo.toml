@@ -5,7 +5,7 @@ edition = "2021"
 description = "Real-time soft bodies on part meshes: hoses, cloth and rubber, for assemblies"
 
 [workspace]
-members = ["demo"]
+members = ["demo", "gpu"]
 
 [profile.release]
 opt-level = 3

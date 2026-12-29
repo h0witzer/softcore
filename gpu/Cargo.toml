@@ -1,0 +1,14 @@
+[package]
+name = "softcore-gpu"
+version = "0.1.0"
+edition = "2021"
+description = "Softcore's solver on the graphics card: Neural Deformable Optimizer (Zhou et al. 2026) in WGSL"
+
+[dependencies]
+softcore = { path = ".." }
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
+bytemuck = { version = "1", features = ["derive"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pollster = "1"
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "vulkan", "dx12", "metal"] }

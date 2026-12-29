@@ -1,0 +1,18 @@
+This crate is a new implementation, in Rust and WGSL, of the Neural Deformable Optimizer (NeDO):
+
+  Neural Deformable Optimizer
+  Copyright 2026 Jingyu Zhou, Chenyang Zhou, Junjie Cao, Miles Macklin, Anka He Chen
+  https://github.com/zhojyu/nedo (at 1e39832), arXiv 2612.31513
+  Licensed under the Apache License, Version 2.0 (LICENSE-APACHE)
+
+The network's shape, the energies of cloth, rubber, touch and friction, the step and its first guess
+follow their code. The dividing planes and the cut of each motion at them follow theirs too, which is
+adapted from Newton:
+
+  Copyright (c) 2025-2026 The Newton Developers
+  https://github.com/newton-physics/newton
+  Licensed under the Apache License, Version 2.0
+
+What was changed: written anew for WebGPU; threads along the warp and the weft, battens and seams, and air were
+added; each point may stray from its own way through the step rather than from where it started; the search
+for what may touch is ours; parts press on cloth with points along their sharp edges too.
