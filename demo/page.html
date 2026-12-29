@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Softcore: live soft parts</title>
+<style>
+:root{--ink:#1d2329;--soft:#5b6670;--line:#c9d0d6;--panel:#f7f9fa;--mark:#d9661a}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overflow:hidden;background:#e6eaed;color:var(--ink);font:14px/1.45 "Segoe UI",system-ui,sans-serif}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+canvas.hold{cursor:grabbing}
+nav{position:fixed;top:16px;left:16px;display:flex;gap:2px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:3px}
+nav button{border:0;background:none;padding:7px 14px;border-radius:4px;font:inherit;color:var(--soft);cursor:pointer}
+nav button[aria-pressed=true]{background:var(--ink);color:#fff}
+button:focus-visible,input:focus-visible{outline:2px solid var(--mark);outline-offset:2px}
+aside{position:fixed;top:16px;right:16px;width:272px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:14px 16px;max-height:calc(100% - 32px);overflow:auto}
+aside p{margin:0 0 12px;color:var(--soft)}
+label{display:block;margin:0 0 10px}
+label span{display:flex;justify-content:space-between}
+label b{font-weight:600;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;margin:2px 0 0;accent-color:var(--mark)}
+label.tick{display:flex;gap:8px;align-items:center}
+input[type=checkbox]{accent-color:var(--mark);width:16px;height:16px;margin:0}
+dl{display:grid;grid-template-columns:1fr auto;gap:4px 12px;margin:12px 0;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+dt{color:var(--soft)}dd{margin:0;font-weight:600;font-variant-numeric:tabular-nums;text-align:right}
+.row{display:flex;gap:8px}.row button{flex:1;border:1px solid var(--line);background:#fff;border-radius:4px;padding:7px;font:inherit;cursor:pointer}
+#hint{position:fixed;left:16px;bottom:14px;color:var(--soft)}
+@media(max-width:640px){aside{top:auto;bottom:8px;left:8px;right:8px;width:auto;max-height:44%}#hint{display:none}nav{top:8px;left:8px}}
+</style></head><body>
+<canvas id="c"></canvas>
+<nav aria-label="Scene"></nav>
+<aside><p id="about"></p><div id="sliders"></div>
+<label class="tick"><input type="checkbox" id="down">Down follows the screen</label>
+<dl id="stats"></dl>
+<div class="row"><button id="again">Start over</button><button id="pause">Pause</button></div></aside>
+<div id="hint">Drag a soft part to pull it. Drag the background to turn the view, scroll to zoom.</div>
+<script>
+const WASM="@@WASM@@";
+const scenes=[
+ {name:"Hose",about:"The hose is modeled straight. Its ends travel to their fittings, then the arm moves.",eye:[-0.95,0.42,1.55],at:[0.02,-0.05,0.28],
+  sliders:[["Hose length",480,900,10,620," mm",0,1],["Stiffness",0.3,4,0.1,1,"×",0,1],["Twist at the end",-720,720,15,0,"°"],["Arm speed",0,3,0.1,1,"×"]],
+  stats:s=>[["Tightest bend","R"+s(0).toFixed(0)+" mm"],["Hose",s(1)>0.6?"Too short by "+(s(1)*vals[0][0]/100).toFixed(0)+" mm":"Reaches"]]},
+ {name:"Gripper",about:"Two ribbed rubber fingers close on a loose part. Only friction holds it.",eye:[-1.75,0.16,0.44],at:[0,0,0.085],
+  sliders:[["Squeeze",0,16,0.5,9," mm"],["Part",0,1,1,0,"",v=>v>0.5?"Block":"Ball",1],["Friction",0,1.2,0.05,0.8,""],["Rubber stiffness",0.2,2,0.1,0.8," MPa",0,1]],
+  stats:s=>[["Squeeze force",s(0).toFixed(1)+" N"],["Part lifted",Math.max(0,s(1)).toFixed(0)+" mm"]]},
+ {name:"Flapping wings",about:"The wings are cut flat from cloth. Only the front spars are driven; the air does the rest.",eye:[-2.5,0.38,1.45],at:[0,0,0.3],
+  sliders:[["Beats a second",0,5,0.1,2,""],["Headwind",0,10,0.5,3," m/s"],["Stroke",0,60,1,35,"°"]],
+  stats:s=>[["Push forward",(s(0)*1000).toFixed(0)+" mN"],["Lift",(s(1)*1000).toFixed(0)+" mN"]]}];
+const $=i=>document.getElementById(i),cv=$("c"),gl=cv.getContext("webgl2",{alpha:false,antialias:true,stencil:true,preserveDrawingBuffer:true});
+let k,mem,now=0,vals=scenes.map(s=>s.sliders.map(q=>q[4])),view,paused=false,held=null,cost=0,n=0;
+const sub=(a,b)=>a.map((v,i)=>v-b[i]),add=(a,b,s=1)=>a.map((v,i)=>v+b[i]*s),dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],unit=a=>{const l=Math.hypot(...a);return a.map(v=>v/l)};
+const mul=(a,b)=>{const o=new Float32Array(16);for(let i=0;i<4;i++)for(let j=0;j<4;j++)for(let m=0;m<4;m++)o[i*4+j]+=b[i*4+m]*a[m*4+j];return o};
+function camera(){const [yaw,pitch,dist]=view.eye,c=Math.cos(pitch),back=[Math.cos(yaw)*c,Math.sin(yaw)*c,Math.sin(pitch)],eye=add(view.at,back,dist),right=unit(cross([0,0,1],back)),up=cross(back,right);
+ const V=new Float32Array([right[0],up[0],back[0],0,right[1],up[1],back[1],0,right[2],up[2],back[2],0,-dot(right,eye),-dot(up,eye),-dot(back,eye),1]);
+ const wide=innerWidth>640,f=1/Math.tan(0.32),as=cv.width/cv.height,near=0.02,far=20;
+ const P=new Float32Array([f/Math.max(as,1)*Math.max(1,1)*(as<1?1:1),0,0,0,0,f*(as<1?as:1),0,0,wide?0.0:0,0,(far+near)/(near-far),-1,0,0,2*far*near/(near-far),0]);
+ if(wide)P[8]=288/innerWidth*0.5*1.0;
+ return {eye,right,up,back,M:mul(P,V)}}
+const sh=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw gl.getShaderInfoLog(o);return o};
+const prog=(v,f)=>{const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,"#version 300 es\n"+v));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,"#version 300 es\nprecision highp float;"+f));["p","nn","col"].forEach((a,i)=>gl.bindAttribLocation(p,i,a));gl.linkProgram(p);return p};
+const body=prog(`in vec3 p;in vec3 nn;in vec3 col;uniform mat4 M;out vec3 n,c,w;void main(){n=nn;c=col;w=p;gl_Position=M*vec4(p,1.);}`,
+`in vec3 n,c,w;uniform vec3 eye;out vec4 o;void main(){vec3 v=normalize(eye-w),m=normalize(n);if(dot(m,v)<0.)m=-m;vec3 l=normalize(vec3(-.45,-.6,1.1));float d=max(dot(m,l),0.),sky=.5+.5*m.z,s=pow(max(dot(m,normalize(l+v)),0.),38.);vec3 q=c*(.34+.30*sky+.62*d)+.16*s;o=vec4(pow(q,vec3(.92)),1.);}`);
+const flat=prog(`in vec3 p;uniform mat4 M;void main(){float t=max(p.z,0.);gl_Position=M*vec4(p.x+t*.41,p.y+t*.55,.0004,1.);}`,`out vec4 o;void main(){o=vec4(.10,.13,.16,.20);}`);
+const floor_=prog(`in vec3 p;uniform mat4 M;out vec2 w;void main(){w=p.xy;gl_Position=M*vec4(p,1.);}`,`in vec2 w;out vec4 o;void main(){vec2 g=abs(fract(w*10.-.5)-.5)/fwidth(w*10.);float l=1.-min(min(g.x,g.y),1.);float f=smoothstep(1.3,.2,length(w));o=vec4(.42,.48,.53,l*.45*f);}`);
+const B=[0,1,2,3,4].map(()=>gl.createBuffer());
+function start(i){now=i;const s=scenes[i],v=vals[i];k.start(i,v[0],v[1],v[2],v[3]||0);if(!view||view.i!==i)view={i,eye:[...s.eye],at:[...s.at]};n=k.count(1);
+ gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,B[3]);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(mem.buffer,k.data(3),n),gl.STATIC_DRAW);
+ gl.bindBuffer(gl.ARRAY_BUFFER,B[2]);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(mem.buffer,k.data(2),k.count(0)*3),gl.STATIC_DRAW);held=null}
+function panel(){const s=scenes[now];$("about").textContent=s.about;document.querySelectorAll("nav button").forEach((b,i)=>b.setAttribute("aria-pressed",i===now));
+ $("sliders").replaceChildren(...s.sliders.map((q,i)=>{const l=document.createElement("label"),show=v=>q[6]?q[6](v):(+v).toFixed(q[3]<0.1?2:q[3]<1?1:0)+q[5];l.innerHTML=`<span>${q[0]}<b></b></span><input type="range" min="${q[1]}" max="${q[2]}" step="${q[3]}">`;const r=l.lastChild,b=l.querySelector("b");r.value=vals[now][i];b.textContent=show(r.value);
+  r.oninput=()=>{vals[now][i]=+r.value;b.textContent=show(r.value);if(!q[7])k.set(i,+r.value)};if(q[7])r.onchange=()=>start(now);return l}))}
+function draw(){const C=camera(),nv=k.count(0);gl.viewport(0,0,cv.width,cv.height);gl.clearColor(.902,.918,.929,1);gl.clearStencil(0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT|gl.STENCIL_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);
+ const buf=(b,w,l)=>{gl.bindBuffer(gl.ARRAY_BUFFER,B[b]);if(w!==null)gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(mem.buffer,k.data(w),nv*3),gl.DYNAMIC_DRAW);gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,3,gl.FLOAT,false,0,0)};
+ const use=p=>{gl.useProgram(p);gl.uniformMatrix4fv(gl.getUniformLocation(p,"M"),false,C.M)};
+ gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);
+ use(floor_);gl.bindBuffer(gl.ARRAY_BUFFER,B[4]);gl.disableVertexAttribArray(1);gl.disableVertexAttribArray(2);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.TRIANGLES,0,6);
+ buf(0,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,B[3]);
+ use(flat);gl.enable(gl.STENCIL_TEST);gl.stencilFunc(gl.EQUAL,0,255);gl.stencilOp(gl.KEEP,gl.KEEP,gl.INCR);gl.drawElements(gl.TRIANGLES,n,gl.UNSIGNED_INT,0);gl.disable(gl.STENCIL_TEST);
+ gl.disable(gl.BLEND);gl.depthMask(true);buf(1,1,1);buf(2,2,2);use(body);gl.uniform3fv(gl.getUniformLocation(body,"eye"),C.eye);gl.drawElements(gl.TRIANGLES,n,gl.UNSIGNED_INT,0);
+ if($("down").checked)k.down(...C.up.map(v=>-v));return C}
+function stats(){const r=[...scenes[now].stats(k.stat),["Solver",cost.toFixed(1)+" ms a frame"]];$("stats").replaceChildren(...r.flatMap(([a,b])=>{const t=document.createElement("dt"),d=document.createElement("dd");t.textContent=a;d.textContent=b;return[t,d]}))}
+function step(){const a=performance.now();k.frame();cost+=(performance.now()-a-cost)*0.05}
+let last=0,owe=0,tick=0;
+function loop(t){const px=Math.min(devicePixelRatio||1,2),w=innerWidth*px|0,h=innerHeight*px|0;if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}
+ owe=Math.min(owe+(t-last)/1000,0.05);last=t;while(owe>=1/60){owe-=1/60;if(!paused)step()}draw();if(tick++%8===0)stats();requestAnimationFrame(loop)}
+function pick(x,y){const M=camera().M,p=new Float32Array(mem.buffer,k.data(0),k.count(0)*3);let best=-1,near=1e9;const X=x/innerWidth*2-1,Y=1-y/innerHeight*2,as=innerWidth/innerHeight;
+ for(let i=0;i<p.length;i+=3){const a=p[i],b=p[i+1],c=p[i+2],w=M[3]*a+M[7]*b+M[11]*c+M[15],u=(M[0]*a+M[4]*b+M[8]*c+M[12])/w-X,v=(M[1]*a+M[5]*b+M[9]*c+M[13])/w-Y,d=Math.hypot(u*as,v);if(d<0.045){const s=d+w*0.05;if(s<near){near=s;best=i/3}}}
+ return best<0?null:{v:best,at:[p[best*3],p[best*3+1],p[best*3+2]]}}
+const ray=(x,y,at)=>{const C=camera(),f=1/Math.tan(0.32),as=innerWidth/innerHeight,off=innerWidth>640?288/innerWidth*0.5:0,X=(x/innerWidth*2-1+off)*Math.max(as,1)/f,Y=(1-y/innerHeight*2)/(f*(as<1?as:1)),d=add(add(C.back.map(v=>-v),C.right,X),C.up,Y),s=dot(sub(at,C.eye),C.back)/dot(d,C.back);return add(C.eye,d,s)};
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);cv.classList.add("hold");const p=pick(e.clientX,e.clientY);held=p&&k.grab(p.v)?{pull:p.at}:{x:e.clientX,y:e.clientY}};
+cv.onpointermove=e=>{if(!held)return;if(held.pull)k.drag(...ray(e.clientX,e.clientY,held.pull));else{view.eye[0]-=(e.clientX-held.x)*0.007;view.eye[1]=Math.max(-0.3,Math.min(1.5,view.eye[1]+(e.clientY-held.y)*0.007));held.x=e.clientX;held.y=e.clientY}};
+cv.onpointerup=cv.onpointercancel=()=>{k.release();held=null;cv.classList.remove("hold")};
+cv.addEventListener("wheel",e=>{e.preventDefault();view.eye[2]=Math.max(0.15,Math.min(5,view.eye[2]*Math.exp(e.deltaY*0.001)))},{passive:false});
+$("down").onchange=e=>{if(!e.target.checked)k.down(0,0,-1)};$("again").onclick=()=>start(now);$("pause").onclick=e=>{paused=!paused;e.target.textContent=paused?"Go on":"Pause"};
+WebAssembly.instantiate(Uint8Array.from(atob(WASM),c=>c.charCodeAt(0)),{}).then(({instance})=>{k=instance.exports;mem=k.memory;
+ gl.bindBuffer(gl.ARRAY_BUFFER,B[4]);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-2,-2,0,2,-2,0,2,2,0,-2,-2,0,2,2,0,-2,2,0]),gl.STATIC_DRAW);
+ document.querySelector("nav").append(...scenes.map((s,i)=>{const b=document.createElement("button");b.textContent=s.name;b.onclick=()=>{$("down").checked=false;start(i);panel()};return b}));
+ // #scene,seconds,slider values: open at a moment (for pictures)
+ const h=location.hash.slice(1).split(",").filter(Boolean).map(Number);if(h.length>2)vals[h[0]]=vals[h[0]].map((v,i)=>h[i+2]??v);
+ start(h[0]||0);panel();if(h.length>1){for(let i=0;i<h[1]*60;i++)step();paused=true;$("pause").textContent="Go on"}requestAnimationFrame(t=>{last=t;loop(t)})}).catch(e=>{$("about").textContent="This page needs a browser with WebAssembly and WebGL 2. "+e});
+</script></body></html>

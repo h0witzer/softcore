@@ -1,0 +1,235 @@
+//! Three assemblies with soft parts, each part modeled straight or flat, and what the page calls.
+use softcore::math::*;
+use softcore::*;
+use std::cell::RefCell;
+use std::f32::consts::{PI, TAU};
+
+const STEEL: V3 = v3(0.62, 0.66, 0.70);
+const DARK: V3 = v3(0.23, 0.26, 0.30);
+const RUBBER: V3 = v3(0.13, 0.15, 0.17);
+const ORANGE: V3 = v3(0.93, 0.45, 0.13);
+const CLOTH: V3 = v3(0.93, 0.83, 0.62);
+const BLUE: V3 = v3(0.20, 0.48, 0.78);
+
+pub struct Scene {
+    pub world: World, kind: u32, pub t: f32, pub steps: usize, pub set: [f32; 6],
+    skins: Vec<(Skin, usize)>, rod: Option<Rod>, free: usize, air: V3,
+    /// The hose's vertices and their colours, for turning it red where it is too short.
+    hose: std::ops::Range<usize>, black: Vec<V3>,
+    pub verts: Vec<V3>, normals: Vec<V3>, colours: Vec<V3>, pub tris: Vec<[u32; 3]>, pub stats: [f32; 4],
+}
+/// The height of the stand the gripper's part waits on.
+const STAND: f32 = 0.034;
+fn ease(t: f32) -> f32 { let t = t.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+
+impl Scene {
+    pub fn new(kind: u32, set: [f32; 6]) -> Scene {
+        let mut s = Scene { world: World::new(), kind, t: 0.0, steps: 16, set, skins: vec![], rod: None, free: usize::MAX, air: V3::ZERO, hose: 0..0, black: vec![], verts: vec![], normals: vec![], colours: vec![], tris: vec![], stats: [0.0; 4] };
+        match kind { 0 => s.arm(), 1 => s.gripper(), _ => s.flyer() }
+        s.show();
+        s
+    }
+    fn skin(&mut self, skin: Skin, mesh: &Mesh, colour: V3) {
+        let n = self.colours.len() as u32;
+        self.colours.extend(mesh.verts.iter().map(|_| colour));
+        self.tris.extend(mesh.tris.iter().map(|t| t.map(|i| i + n)));
+        self.skins.push((skin, n as usize));
+    }
+    fn part(&mut self, r: Rigid, mesh: Mesh, colour: V3) -> usize {
+        let rigid = self.world.add_part(r);
+        self.skin(Skin::Part { rigid, verts: mesh.verts.clone() }, &mesh, colour);
+        rigid
+    }
+
+    /// A two-link arm and a hose modeled straight, its ends carried to their fittings.
+    fn arm(&mut self) {
+        let table = Rigid::driven(v3(0.0, 0.0, -0.05), v3(2.0, 2.0, 0.05), 0.0);
+        self.world.add_part(table);
+        let post = Mesh::lathe(&[[0.0, 0.0], [0.075, 0.0], [0.075, 0.018], [0.042, 0.018], [0.042, 0.25], [0.0, 0.25]], 48);
+        self.part(Rigid::driven(V3::ZERO, v3(0.0, 0.0, 0.25), 0.042), post, DARK);
+        for (l, c) in [(0.26, STEEL), (0.24, ORANGE)] {
+            let mut m = Mesh::cuboid(v3(0.022, 0.02, l / 2.0)).moved(Quat::ID, V3::Z * (l / 2.0));
+            let hub = Mesh::lathe(&[[0.0, -0.028], [0.036, -0.028], [0.036, 0.028], [0.0, 0.028]], 40).moved(Quat::turn(V3::X, PI / 2.0), V3::ZERO);
+            m.add(&hub);
+            // the contact box sits about its own middle; the drive puts it there
+            for v in &mut m.verts { *v -= V3::Z * (l / 2.0); }
+            self.part(Rigid::driven(V3::ZERO, v3(0.018, 0.016, l / 2.0 - 0.004), 0.006), m, c);
+        }
+        let (len, r) = (self.set[0] * 1e-3, 0.008);
+        let place = (Quat::turn(V3::Y, PI / 2.0), v3(-len / 2.0, -0.24, 0.16));
+        let nut = |s: f32| { let mut m = Mesh::lathe(&[[0.0, 0.0], [0.013, 0.0], [0.013, 0.016], [0.0105, 0.018], [0.0105, 0.034], [0.0, 0.034]], 6); if s < 0.0 { m = m.moved(Quat::turn(V3::X, PI), V3::ZERO); } m };
+        let mut ends = [None; 2];
+        for (k, at) in [place.1, place.1 + V3::X * len].into_iter().enumerate() {
+            let mut fit = Rigid::driven(at, V3::ZERO, 0.0).ghost();
+            fit.q = place.0;
+            ends[k] = Some(self.part(fit, nut(if k == 0 { 1.0 } else { -1.0 }), STEEL));
+        }
+        let rings: Vec<[f32; 2]> = (0..=160).map(|i| [r, len * i as f32 / 160.0]).collect();
+        let hose = Mesh::lathe(&rings, 20);
+        let (rod, skin) = self.world.add_rod(&hose, len, 64, Hose { bend: self.set[1] * 0.02, twist: self.set[1] * 0.02, mass_per_m: 0.18, radius: r }, place, ends, 1 << ends[0].unwrap_or(0) | 1 << ends[1].unwrap_or(0));
+        self.world.damping = 1.2;
+        // a painted line down the hose shows its twist
+        let n = self.colours.len();
+        self.skin(skin, &hose, RUBBER);
+        for (c, v) in self.colours[n..].iter_mut().zip(&hose.verts) { if v.y.atan2(v.x).abs() < 0.4 { *c = v3(0.95, 0.85, 0.2); } }
+        self.hose = n..self.colours.len();
+        self.black = self.colours[n..].to_vec();
+        self.rod = Some(rod);
+    }
+
+    /// Two ribbed rubber fingers and a part on the table.
+    fn gripper(&mut self) {
+        self.steps = 60;
+        self.world.damping = 2.0;
+        self.world.add_part(Rigid::driven(v3(0.0, 0.0, -0.05), v3(2.0, 2.0, 0.05), 0.0));
+        let block = self.set[1] > 0.5;
+        let (half, r) = if block { (v3(0.019, 0.017, 0.022), 0.004) } else { (V3::ZERO, 0.027) };
+        // on a stand, so the fingers reach past its middle and can wrap it
+        self.part(Rigid::driven(v3(0.0, 0.0, STAND / 2.0), v3(0.007, 0.007, STAND / 2.0), 0.0), Mesh::lathe(&[[0.0, -STAND / 2.0], [0.022, -STAND / 2.0], [0.022, 0.004 - STAND / 2.0], [0.008, 0.008 - STAND / 2.0], [0.008, STAND / 2.0 - 0.003], [0.011, STAND / 2.0], [0.0, STAND / 2.0]], 40), DARK);
+        let mut part = Rigid::free(v3(0.0, 0.0, STAND + half.z + r), half, r, 0.08);
+        part.friction = self.set[2];
+        self.free = self.part(part, Mesh::rounded(half, r, 24), BLUE);
+        let palm = Mesh::cuboid(v3(0.085, 0.02, 0.012));
+        self.part(Rigid::driven(v3(0.0, 0.0, 0.128), V3::ZERO, 0.0).ghost(), palm, DARK);
+        for s in [1.0f32, -1.0] {
+            // the finger: a contact wall, a sloping back, ribs between them and a root
+            let slab = |p: [[f32; 2]; 4]| { let p = if s > 0.0 { p } else { [p[1], p[0], p[3], p[2]].map(|q| [-q[0], q[1]]) }; Mesh::prism(p, -0.009, 0.009) };
+            let mut m = slab([[0.0, 0.0], [0.006, 0.0], [0.006, 0.09], [0.0, 0.09]]);
+            m.add(&slab([[0.0055, 0.0], [0.0115, 0.0], [0.036, 0.09], [0.029, 0.09]]));
+            for z in [0.022, 0.042, 0.062] { let x = 0.008 + 0.0245 * z / 0.09; m.add(&slab([[0.0055, z], [x, z - 0.003], [x + 0.001, z + 0.001], [0.0055, z + 0.0045]])); }
+            m.add(&slab([[0.0, 0.081], [0.036, 0.081], [0.036, 0.09], [0.0, 0.09]]));
+            let at = v3(s * 0.045, 0.0, 0.012);
+            let m = m.moved(Quat::ID, at);
+            let jaw = self.part(Rigid::driven(at + v3(s * 0.018, 0.0, 0.096), V3::ZERO, 0.0).ghost(), Mesh::cuboid(v3(0.02, 0.014, 0.007)), STEEL);
+            let shown = m.clone().refined(0.006);
+            let skin = self.world.add_rubber(&m, 0.006, Rubber { young: self.set[3] * 1e6, poisson: 0.42, density: 1100.0 }, move |p| (p.z > at.z + 0.083).then_some(jaw), 0);
+            self.skin(skin, &shown, ORANGE);
+        }
+    }
+
+    /// Flat cloth wings on flapping spars, in a headwind.
+    fn flyer(&mut self) {
+        self.steps = 20;
+        self.world.damping = 0.3;
+        let body = Mesh::rounded(v3(0.13, 0.0, 0.0), 0.011, 20);
+        let body = self.part(Rigid::driven(v3(0.0, 0.0, 0.3), V3::ZERO, 0.0).ghost(), body, DARK);
+        for s in [1.0f32, -1.0] {
+            let spar = self.part(Rigid::driven(v3(0.1, s * 0.012, 0.3), V3::ZERO, 0.0).ghost(), Mesh::rounded(v3(0.0, 0.25, 0.0), 0.0035, 12).moved(Quat::ID, v3(0.0, s * 0.25, 0.0)), STEEL);
+            let (nc, ns) = (12usize, 26usize);
+            let mut m = Mesh::default();
+            for j in 0..=ns { for i in 0..=nc {
+                let a = j as f32 / ns as f32;
+                let chord = 0.23 * (1.0 - 0.72 * a.powf(1.7)) - 0.016 * (3.0 * PI * a).sin().abs();
+                m.verts.push(v3(0.1 - chord * i as f32 / nc as f32, s * (0.012 + 0.5 * a), 0.3));
+            } }
+            let id = |i: usize, j: usize| (j * (nc + 1) + i) as u32;
+            for j in 0..ns { for i in 0..nc {
+                let (a, b, c, d) = (id(i, j), id(i + 1, j), id(i + 1, j + 1), id(i, j + 1));
+                m.tris.extend(if (i + j) % 2 == 0 { [[a, b, c], [a, c, d]] } else { [[a, b, d], [b, c, d]] });
+            } }
+            let mut battens = vec![];
+            for j in [9, 17, 26] { for i in 0..nc - 1 { battens.push((id(i, j), id(i + 2, j), 400.0)); if i + 4 <= nc { battens.push((id(i, j), id(i + 4, j), 400.0)); } } }
+            let (x0, skin) = self.world.add_cloth(&m, Cloth { mass_per_m2: 0.05, stretch: 3000.0, bend: 1.5 }, &battens);
+            for j in 0..=ns { self.world.pin(x0 + id(0, j) as usize, spar); }
+            for i in 1..=nc { self.world.pin(x0 + id(i, 0) as usize, body); }
+            let n = self.colours.len();
+            self.skin(skin, &m, CLOTH);
+            for j in [9, 17, 26] { for i in 0..=nc { self.colours[n + id(i, j) as usize] = v3(0.55, 0.36, 0.2); } }
+        }
+    }
+
+    pub fn frame(&mut self) {
+        let h = 1.0 / 60.0 / self.steps as f32;
+        let mut air = V3::ZERO;
+        let mut pressed = 0.0;
+        for _ in 0..self.steps {
+            self.t += h;
+            let (t, set, kind) = (self.t, self.set, self.kind);
+            if kind == 2 { self.world.wind = v3(-set[1], 0.0, 0.0); }
+            self.world.step(h, |r| match kind { 0 => drive_arm(r, t, &set), 1 => drive_gripper(r, t, &set), _ => drive_flyer(r, t, &set) });
+            air += self.world.air_force;
+            if self.free != usize::MAX { pressed += self.world.pressed[self.free]; }
+        }
+        let share = 1.0 / self.steps as f32;
+        self.air = self.air.lerp(air * share, 1.0 / 60.0);
+        self.stats = match self.rod {
+            Some(rod) => [self.world.tightest_bend(rod) * 1e3, (self.world.rod_length(rod) / rod.len - 1.0) * 100.0, 0.0, 0.0],
+            None if self.free != usize::MAX => { let p = &self.world.rigids[self.free]; let low = STAND + if self.set[1] > 0.5 { 0.026 } else { 0.027 }; [pressed * share * 0.5, (p.pos.z - low) * 1e3, 0.0, 0.0] }
+            None => [self.air.x, self.air.z, 0.0, 0.0],
+        };
+        if self.rod.is_some() {
+            let red = ((self.stats[1] - 0.6) / 0.6).clamp(0.0, 1.0);
+            for (c, was) in self.colours[self.hose.clone()].iter_mut().zip(&self.black) { *c = was.lerp(v3(0.85, 0.10, 0.08), red); }
+        }
+        self.show();
+    }
+    fn show(&mut self) {
+        self.verts.clear();
+        for (s, _) in &self.skins { self.world.pose(s, &mut self.verts); }
+        Mesh::normals(&self.verts, &self.tris, &mut self.normals);
+    }
+    pub fn handle(&self, v: usize) -> Option<Tether> {
+        let (s, n) = self.skins.iter().rev().find(|(_, n)| *n <= v)?;
+        self.world.handle(s, v - n)
+    }
+}
+
+fn drive_arm(r: &mut [Rigid], t: f32, set: &[f32; 6]) {
+    let go = ease((t - 2.2) / 1.5);
+    let a = set[3] * TAU * 0.25 * (t - 2.2).max(0.0);
+    let (yaw, up, elbow) = (0.5 * (a * 0.6).sin() * go, 0.35 + 0.55 * a.sin() * go, 1.25 + 0.75 * (a * 1.3).sin() * go);
+    let turn = Quat::turn(V3::Z, yaw);
+    let (q1, q2) = (turn.times(Quat::turn(V3::Y, up)), turn.times(Quat::turn(V3::Y, up + elbow)));
+    let shoulder = v3(0.0, 0.0, 0.29);
+    let joint = shoulder + q1.rot(V3::Z * 0.26);
+    r[2].q = q1; r[2].pos = shoulder.lerp(joint, 0.5);
+    r[3].q = q2; r[3].pos = joint + q2.rot(V3::Z * 0.12);
+    // both ends start where the hose was modeled and travel to their fittings
+    let len = set[0] * 1e-3;
+    let from = Quat::turn(V3::Y, PI / 2.0);
+    let k = ease((t - 0.5) / 1.6);
+    let lift = V3::Y * (-0.10 * (k * PI).sin());
+    r[4].pos = v3(-len / 2.0, -0.24, 0.16).lerp(turn.rot(v3(-0.02, -0.062, 0.09)), k) + lift;
+    r[4].q = from.blend(turn, k);
+    r[5].pos = v3(len / 2.0, -0.24, 0.16).lerp(joint + q2.rot(v3(0.0, -0.045, 0.19)), k) + lift;
+    r[5].q = from.blend(q2, k).times(Quat::turn(V3::Z, set[2] * PI / 180.0 * k));
+}
+
+fn drive_gripper(r: &mut [Rigid], t: f32, set: &[f32; 6]) {
+    let t = t % 9.0;
+    let shut = ease((t - 0.8) / 1.0) - ease((t - 7.6) / 0.8);
+    let up = ease((t - 2.1) / 1.2) - ease((t - 6.0) / 1.3);
+    let reach = if set[1] > 0.5 { 0.023 } else { 0.027 };
+    let shake = 0.02 * ((t - 3.4) * 9.0).sin() * (ease((t - 3.4) / 0.3) - ease((t - 5.4) / 0.3));
+    let at = v3(shake, 0.0, 0.07 * up);
+    r[3].pos = v3(0.0, 0.0, 0.128) + at;
+    for (k, s) in [(4, 1.0f32), (5, -1.0)] {
+        let x = 0.045 + (reach - set[0] * 1e-3 - 0.045) * shut;
+        r[k].pos = v3(s * (x + 0.018), 0.0, 0.108) + at;
+    }
+}
+
+fn drive_flyer(r: &mut [Rigid], t: f32, set: &[f32; 6]) {
+    // the phase is kept by the page's own slider only between resets, so ramp the amplitude in
+    let a = set[2] * PI / 180.0 * ease(t / 1.0) * (TAU * set[0] * t).sin() + 0.08;
+    r[1].q = Quat::turn(V3::X, a);
+    r[2].q = Quat::turn(V3::X, -a);
+}
+
+thread_local! { static APP: RefCell<Option<Scene>> = const { RefCell::new(None) }; }
+fn with<R: Default>(f: impl FnOnce(&mut Scene) -> R) -> R { APP.with(|a| a.borrow_mut().as_mut().map(f).unwrap_or_default()) }
+#[no_mangle] pub extern "C" fn start(kind: u32, a: f32, b: f32, c: f32, d: f32) { APP.with(|s| *s.borrow_mut() = Some(Scene::new(kind, [a, b, c, d, 0.0, 0.0]))); }
+#[no_mangle] pub extern "C" fn frame() { with(|s| s.frame()) }
+#[no_mangle] pub extern "C" fn set(i: usize, v: f32) { with(|s| {
+    // a new flapping rate keeps the wing where it is in its beat
+    if s.kind == 2 && i == 0 && v > 0.0 { let beat = (s.t * s.set[0]).fract(); let n = (s.t.max(1.0) * v).ceil(); s.t = (n + beat) / v; }
+    s.set[i] = v;
+    if s.kind == 1 && i == 2 { let f = s.free; s.world.rigids[f].friction = v; }
+}) }
+#[no_mangle] pub extern "C" fn count(what: u32) -> usize { with(|s| match what { 0 => s.verts.len(), 1 => s.tris.len() * 3, 2 => s.world.sizes()[2], 3 => s.world.sizes()[0], _ => s.world.sizes()[1] }) }
+#[no_mangle] pub extern "C" fn data(what: u32) -> usize { with(|s| match what { 0 => s.verts.as_ptr() as usize, 1 => s.normals.as_ptr() as usize, 2 => s.colours.as_ptr() as usize, _ => s.tris.as_ptr() as usize }) }
+#[no_mangle] pub extern "C" fn stat(i: usize) -> f32 { with(|s| s.stats[i]) }
+#[no_mangle] pub extern "C" fn down(x: f32, y: f32, z: f32) { with(|s| s.world.gravity = v3(x, y, z) * 9.81) }
+#[no_mangle] pub extern "C" fn grab(v: usize) -> u32 { with(|s| { let h = s.handle(v); s.world.grab = h.map(|h| (h, h.at(&s.world.x))); h.is_some() as u32 }) }
+#[no_mangle] pub extern "C" fn drag(x: f32, y: f32, z: f32) { with(|s| if let Some(g) = &mut s.world.grab { g.1 = v3(x, y, z); }) }
+#[no_mangle] pub extern "C" fn release() { with(|s| s.world.grab = None) }
