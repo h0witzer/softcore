@@ -177,12 +177,16 @@ impl Mesh {
     }
     /// Splits edges until none is longer than `h`: a flat CAD face has two triangles, too few
     /// to bend.
-    pub fn refined(mut self, h: f32) -> Mesh {
+    pub fn refined(self, h: f32) -> Mesh { self.refined_from(h).0 }
+    /// [`Mesh::refined`], with the triangle each new one is a piece of.
+    pub fn refined_from(mut self, h: f32) -> (Mesh, Vec<u32>) {
+        let mut from: Vec<u32> = (0..self.tris.len() as u32).collect();
         loop {
             let mut mid: HashMap<(u32, u32), u32> = HashMap::new();
             let mut out = Vec::with_capacity(self.tris.len() * 2);
+            let mut whence = Vec::with_capacity(self.tris.len() * 2);
             let verts = &mut self.verts;
-            for t in &self.tris {
+            for (t, of) in self.tris.iter().zip(&from) {
                 let mut m = [None; 3];
                 for k in 0..3 {
                     let (a, b) = (t[k], t[(k + 1) % 3]);
@@ -205,9 +209,10 @@ impl Mesh {
                         }
                     }
                 }
+                whence.resize(out.len(), *of);
             }
-            self.tris = out;
-            if mid.is_empty() { return self; }
+            (self.tris, from) = (out, whence);
+            if mid.is_empty() { return (self, from); }
         }
     }
     pub fn bounds(&self) -> (V3, V3) {

@@ -1,0 +1,207 @@
+//! A soft part as an application uses it. In go the straight part's mesh, what it is made of and
+//! which of its triangles are held; it is measured once ([`Straight::measure`], seconds, away from
+//! the window). After that [`Soft`] runs it live: in go the places of what holds it, out comes the
+//! bent mesh.
+//!
+//! A hold is told as the place **the whole straight part would have if that hold alone held it**.
+//! So an application needs to know nothing about ends, axes or lengths: with every hold at one
+//! place the part is straight, and it bends by as much as they differ.
+use crate::fine::{thickness, Fine, Measured, P3};
+use crate::{Mesh, Quat, Rigid, Skin, World, V3};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// What a part is made of: Young's modulus (Pa), Poisson's ratio, density (kg/m³).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stuff { pub young: f64, pub poisson: f64, pub density: f64 }
+
+/// Where a part sits: turned, then moved (m).
+pub type Place = (Quat, V3);
+
+/// Why a part cannot be made soft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cannot {
+    /// The mesh holds no space.
+    Hollow,
+    /// Nothing holds it.
+    Loose,
+    /// It is held in more places than two.
+    Many,
+    /// No way through the material leads from one hold to the other, or they meet.
+    Apart,
+}
+impl std::fmt::Display for Cannot {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            Cannot::Hollow => "the part's surface does not close around any material",
+            Cannot::Loose => "nothing holds the part",
+            Cannot::Many => "a soft part can be held in two places at most",
+            Cannot::Apart => "there is no soft length between the two places that hold the part",
+        })
+    }
+}
+impl std::error::Error for Cannot {}
+
+/// A part measured straight. It stays true while the part's shape, material and held faces do.
+pub struct Straight {
+    made: Measured,
+    /// The mesh to show: the part's own, cut fine enough to bend, and the triangle each is from.
+    mesh: Mesh, from: Vec<u32>, fine: f32,
+    /// Its vertices by where they are.
+    at: HashMap<[u32; 3], u32>,
+    size: f32,
+}
+
+fn key(p: V3) -> [u32; 3] { [p.x, p.y, p.z].map(|a| (a + 0.0).to_bits()) }
+
+/// The distance from `p` to a triangle, squared.
+fn apart(p: P3, t: &[P3; 3]) -> f64 {
+    let sub = |a: P3, b: P3| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: P3, b: P3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let (u, v, w) = (sub(t[1], t[0]), sub(t[2], t[0]), sub(p, t[0]));
+    let (uu, uv, vv, wu, wv) = (dot(u, u), dot(u, v), dot(v, v), dot(w, u), dot(w, v));
+    let det = uu * vv - uv * uv;
+    let (a, b) = ((vv * wu - uv * wv) / det, (uu * wv - uv * wu) / det);
+    if det > 0.0 && a >= 0.0 && b >= 0.0 && a + b <= 1.0 { return (dot(w, w) - a * wu - b * wv).max(0.0); }
+    (0..3).map(|k| {
+        let (a, b) = (t[k], t[(k + 1) % 3]);
+        let (e, r) = (sub(b, a), sub(p, a));
+        let s = (dot(r, e) / dot(e, e).max(1e-300)).clamp(0.0, 1.0);
+        let d = [r[0] - s * e[0], r[1] - s * e[1], r[2] - s * e[2]];
+        dot(d, d)
+    }).fold(f64::INFINITY, f64::min)
+}
+
+impl Straight {
+    /// Measures `mesh` (closed, metres, as the part was modeled). `held` has, for each place that
+    /// holds it, the triangles held there. About `cubes` cubes fill it: 10,000 is quick, 30,000
+    /// closer to the real stiffness.
+    pub fn measure(mesh: &Mesh, stuff: Stuff, held: &[Vec<u32>], cubes: f64) -> Result<Straight, Cannot> {
+        if held.is_empty() { return Err(Cannot::Loose); }
+        if held.len() > 2 { return Err(Cannot::Many); }
+        let wall = 2.0 * thickness(mesh);
+        if !(wall > 0.0 && wall.is_finite()) { return Err(Cannot::Hollow); }
+        let p = |v: V3| [v.x as f64, v.y as f64, v.z as f64];
+        let size = Fine::size_for(mesh, cubes);
+        // a corner of a cube is held when it is within a cube of the held skin
+        let skins: Vec<HashMap<[i32; 3], Vec<[P3; 3]>>> = held.iter().map(|some| {
+            let mut near: HashMap<[i32; 3], Vec<[P3; 3]>> = HashMap::new();
+            for t in some.iter().filter_map(|t| mesh.tris.get(*t as usize)) {
+                let t = t.map(|i| p(mesh.verts[i as usize]));
+                let of = |k: usize, far: f64, pick: fn(f64, f64) -> f64| ((t.iter().map(|q| q[k]).reduce(pick).unwrap_or(0.0) + far) / (4.0 * size)).floor() as i32;
+                let (lo, hi) = ([0, 1, 2].map(|k| of(k, -size, f64::min)), [0, 1, 2].map(|k| of(k, size, f64::max)));
+                for x in lo[0]..=hi[0] { for y in lo[1]..=hi[1] { for z in lo[2]..=hi[2] { near.entry([x, y, z]).or_default().push(t); } } }
+            }
+            near
+        }).collect();
+        let who = |q: P3| {
+            let k = q.map(|a| (a / (4.0 * size)).floor() as i32);
+            let far = skins.iter().map(|s| s.get(&k).map_or(f64::INFINITY, |some| some.iter().map(|t| apart(q, t)).fold(f64::INFINITY, f64::min)));
+            let best = far.enumerate().min_by(|a, b| a.1.total_cmp(&b.1));
+            match best { Some((i, d)) if d < (0.9 * size).powi(2) => i as u8 + 1, _ => 0 }
+        };
+        let fine = (2.5 * wall) as f32;
+        let (shown, from) = mesh.clone().refined_from(fine);
+        let mut normals = vec![];
+        Mesh::normals(&shown.verts, &shown.tris, &mut normals);
+        let skin: Vec<(P3, P3)> = shown.verts.iter().zip(&normals).map(|(v, n)| (p(*v), p(*n))).collect();
+        let full = Fine::new(&shown, size, stuff.young, stuff.poisson, stuff.density, who);
+        if full.cubes.is_empty() { return Err(Cannot::Hollow); }
+        if !full.end.contains(&1) || (held.len() == 2 && !full.end.contains(&2)) || !(full.path > size && full.path.is_finite()) { return Err(Cannot::Apart); }
+        let made = full.measure(48, &skin);
+        let at = shown.verts.iter().enumerate().map(|(i, v)| (key(*v), i as u32)).collect();
+        let (lo, hi) = shown.bounds();
+        Ok(Straight { made, mesh: shown, from, fine, at, size: (hi - lo).len() })
+    }
+    /// The triangles of the shown mesh, and the one of the part's own mesh each is a piece of.
+    pub fn triangles(&self) -> (&[[u32; 3]], &[u32]) { (&self.mesh.tris, &self.from) }
+    /// The vertices of the shown mesh along a line drawn on the straight part (an edge of it), or
+    /// nothing where the line leaves the mesh.
+    pub fn line(&self, points: &[V3]) -> Option<Vec<u32>> {
+        fn walk(me: &Straight, a: V3, b: V3, out: &mut Vec<u32>) -> Option<()> {
+            if (b - a).len() > me.fine * 1.0001 { let m = (a + b) * 0.5; walk(me, a, m, out)?; return walk(me, m, b, out); }
+            out.push(*me.at.get(&key(b))?);
+            Some(())
+        }
+        let mut out = vec![*self.at.get(&key(*points.first()?))?];
+        for w in points.windows(2) { walk(self, w[0], w[1], &mut out)?; }
+        Some(out)
+    }
+    /// Brings a bent mesh worked out for the places `from` along to `to`, where what holds it has
+    /// gone since: each vertex goes with the holds beside it. For a picture drawn a moment after the
+    /// solve, so that the part never comes off what holds it.
+    pub fn carry(&self, verts: &mut [V3], from: &[Place], to: &[Place]) {
+        let go: Vec<Place> = from.iter().zip(to).map(|(a, b)| { let q = b.0.times(a.0.conj()).unit(); (q, b.1 - q.rot(a.1)) }).collect();
+        let last = (self.made.mid.len() - 1) as f32;
+        let still = |g: &Place| g.1.len() < 1e-7 && g.0.v.len() < 1e-7;
+        if go.iter().all(still) { return; }
+        for (v, (j, s, ..)) in verts.iter_mut().zip(&self.made.verts) {
+            let way = (*j as f32 + *s as f32) / last;
+            let by = |g: Option<&Place>| g.map_or(*v, |g| g.0.rot(*v) + g.1);
+            *v = by(go.first()).lerp(by(go.get(1).or(go.first())), way);
+        }
+    }
+    /// How many cubes filled it.
+    pub fn cubes(&self) -> usize { self.made.cubes }
+}
+
+/// Small steps in a sixtieth of a second.
+const STEPS: usize = 16;
+/// The longest a soft part is run for in one go: a stall of the application is not made up for.
+const MOST: f32 = 1.0 / 30.0;
+
+/// A part run live.
+pub struct Soft {
+    pub part: Arc<Straight>,
+    world: World, skin: Skin,
+    /// For how long it has been still, s.
+    still: f32,
+}
+impl Soft {
+    /// The part straight, where its first hold has it. The others start there too, and go to their
+    /// own places from the first [`Soft::go`] on.
+    pub fn new(part: Arc<Straight>, first: Place) -> Soft {
+        let mut world = World::new();
+        let ends = [0, 1].map(|_| { let mut r = Rigid::driven(first.1, V3::ZERO, 0.0).ghost(); r.q = first.0; Some(world.add_part(r)) });
+        let skin = world.add_chain(part.made.clone(), first, ends);
+        Soft { part, world, skin, still: 0.0 }
+    }
+    /// `seconds` go by, in which what holds it goes to `to`. Whether it still moves.
+    pub fn go(&mut self, to: &[Place], seconds: f32) -> bool {
+        let seconds = seconds.clamp(0.0, MOST);
+        let from: Vec<Place> = self.world.rigids.iter().map(|r| (r.q, r.pos)).collect();
+        // a jump is walked: a quarter of the part's size in a sixtieth of a second at most
+        let most = 0.25 * self.part.size * seconds * 60.0;
+        let to: Vec<Place> = from.iter().zip(to).map(|(a, b)| {
+            let (way, turn) = ((b.1 - a.1).len(), 2.0 * b.0.times(a.0.conj()).v.len().min(1.0).asin());
+            let part = (most / way.max(1e-9)).min(0.2 * seconds * 60.0 / turn.max(1e-9)).min(1.0);
+            (a.0.blend(b.0, part), a.1.lerp(b.1, part))
+        }).collect();
+        let moved = from.iter().zip(&to).any(|(a, b)| (b.1 - a.1).len() > 1e-6 * self.part.size || (b.0.times(a.0.conj())).v.len() > 1e-6);
+        if !moved && self.still > 0.4 { return false; }
+        let n = ((seconds * 60.0 * STEPS as f32).ceil() as usize).max(1);
+        for k in 1..=n {
+            let s = k as f32 / n as f32;
+            self.world.step(seconds / n as f32, |r| for (r, (a, b)) in r.iter_mut().zip(from.iter().zip(&to)) { r.pos = a.1.lerp(b.1, s); r.q = a.0.blend(b.0, s); });
+        }
+        let fast = self.world.chains[0].speed();
+        self.still = if moved || fast > f64::from(0.02 * self.part.size) { 0.0 } else { self.still + seconds };
+        true
+    }
+    /// Where what holds it is now, on the way to where it was told to go.
+    pub fn holds(&self) -> Vec<Place> { self.world.rigids.iter().map(|r| (r.q, r.pos)).collect() }
+    /// Whether what holds it has not arrived at `to` yet.
+    pub fn behind(&self, to: &[Place]) -> bool {
+        self.world.rigids.iter().zip(to).any(|(r, b)| (b.1 - r.pos).len() > 1e-3 * self.part.size || b.0.times(r.q.conj()).v.len() > 1e-3)
+    }
+    /// How fast its fastest slice goes, m/s.
+    pub fn speed(&self) -> f64 { self.world.chains[0].speed() }
+    /// The bent mesh, vertex for vertex that of [`Straight::triangles`].
+    pub fn shape(&self, verts: &mut Vec<V3>, normals: &mut Vec<V3>) {
+        verts.clear();
+        self.world.pose(&self.skin, verts);
+        Mesh::normals(verts, &self.part.mesh.tris, normals);
+    }
+    /// The force with which the part pushes on what holds it first, in the assembly's axes, N.
+    pub fn force(&self) -> V3 { let f = self.world.chains[0].carried(0).1; crate::v3(f[0] as f32, f[1] as f32, f[2] as f32) }
+}

@@ -25,6 +25,7 @@ mod cut;
 pub mod fine;
 pub mod math;
 pub mod mesh;
+pub mod part;
 mod shape;
 mod solve;
 pub use math::{v3, Quat, V3};

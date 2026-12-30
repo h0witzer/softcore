@@ -84,7 +84,7 @@ fn cube(nu: f64) -> [[f64; 24]; 24] {
 fn corners<'a>(mesh: &'a Mesh) -> impl Iterator<Item = [P3; 3]> + 'a { mesh.tris.iter().map(|t| t.map(|i| { let v = mesh.verts[i as usize]; [v.x as f64, v.y as f64, v.z as f64] })) }
 fn volume(mesh: &Mesh) -> f64 { corners(mesh).map(|[a, b, c]| dot(a, cross(sub(b, a), sub(c, a))) / 6.0).sum::<f64>().abs() }
 /// Volume over surface.
-fn thickness(mesh: &Mesh) -> f64 { let area: f64 = corners(mesh).map(|[a, b, c]| { let n = cross(sub(b, a), sub(c, a)); dot(n, n).sqrt() / 2.0 }).sum(); volume(mesh) / area.max(1e-12) }
+pub(crate) fn thickness(mesh: &Mesh) -> f64 { let area: f64 = corners(mesh).map(|[a, b, c]| { let n = cross(sub(b, a), sub(c, a)); dot(n, n).sqrt() / 2.0 }).sum(); volume(mesh) / area.max(1e-12) }
 
 /// A point that follows the part: its joint, its share of the far frame, where it was modeled, and
 /// how it moves on top of the frames for each unit of the joint's force and moment.
