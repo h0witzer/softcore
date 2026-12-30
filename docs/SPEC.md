@@ -21,18 +21,26 @@ Measured with the shock (steel wire 7.8 mm, 6 turns, 136 mm free height, 10,780 
 frames a second while the rod is pulled, which is the screen's own limit; nothing used at rest; the spring 14
 to 16 % stiffer than the formula; 3.4 s of measuring when the part is made soft.
 
-Two more assemblies run through the same door with nothing changed in it, 2026-12-30:
+More assemblies run through the same door, 2026-12-30:
 
 - A shift lever in a ball joint with a rubber boot of six folds (wall 1.6 mm, 4 MPa). It leans and twists with the
-  lever. From about 24 degrees the folds on the tight side touch; at 30 the lowest one goes into the housing, for
-  want of contact.
+  lever. Leaning 24 degrees it goes 0.05 mm into its housing at most. At 30 degrees the folds on the tight side are
+  pressed solid and 0.49 mm is left (0.96 without contact), so the ball joint stops at 25.
 - A hydraulic hose (13 mm outside, 6.5 mm bore, 245 mm, 25 MPa) across the elbow of an arm. It is modeled
   straight, standing out of its lower fitting; the joint to the upper fitting bends it round. The elbow goes from
   -90 to 40 degrees.
+- A gripper: three jaws on linked slides, each with a ribbed silicone finger (2 MPa, 74 mm), closing 24 mm on a
+  light bulb. The fingers bend back over the glass and never go into it (0.00 mm, measured with the design's own
+  meshes); each takes 5 ms a frame, 7 at worst.
+
+Contact: a soft part gives way to every stiff part that is in a contact set with it, by that part's own mesh, and
+the set no longer stops a joint at a soft part. Two stiff parts in one set still stop it, so a part between two
+stiff ones that touch each other needs a set with each. It counts once the part has come to where its joints hold it.
 
 Not there yet:
 
-- More than two holds, contact in the app, a saved measurement (it is worked out again each time the design
+- More than two holds, soft parts touching each other, friction from the design's own materials (it is 0.6 for all),
+  soft parts left out of `inspect.interference`, thick pads that squash where they are pressed, a saved measurement (it is worked out again each time the design
   is opened), stiffness as an expression.
 - While a whole component is moved with Move/Copy, its soft parts are drawn straight: the renderer has one moving
   layer.
