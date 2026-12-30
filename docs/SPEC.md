@@ -1,7 +1,34 @@
 # Soft parts in SolidCraft
 
-Status: draft, 2026-12-29. Nothing here is in SolidCraft yet. The solver exists as a separate crate
-(this repository). The owner has not been asked yet.
+Status: draft, 2026-12-30. A shock absorber's spring bends live inside SolidCraft, on a branch that has not
+been pushed (`softcore-parts`). The solver is a separate crate (this repository). The owner has not been asked
+yet.
+
+## What runs in SolidCraft now
+
+On the branch, from SolidCraft 0.78.0:
+
+- `soft.set`, `soft.clear` and `soft.list`; Make Soft and Make Stiff in a component's right-click menu.
+- The joint rule: only the joint that places a soft part counts in the assembly. Without it the shock is
+  locked; with it the rod goes through its whole stroke.
+- The part is drawn bent in a pointer drag, in Drive Joints and in a playing motion study, and stays bent
+  afterwards. It is picked, lit and selected on its bent shape, by the same faces.
+- The app talks to Softcore through one door, `src/part.rs`: in go the straight mesh, its material and the held
+  triangles; out comes the bent mesh. A hold is told as the place the whole straight part would have if that
+  hold alone held it, so no ends, axes or lengths are asked for.
+
+Measured with the shock (steel wire 7.8 mm, 6 turns, 136 mm free height, 10,780 triangles, RTX 3090): 99
+frames a second while the rod is pulled, which is the screen's own limit; nothing used at rest; the spring 14
+to 16 % stiffer than the formula; 3.4 s of measuring when the part is made soft.
+
+Not there yet:
+
+- More than two holds, contact in the app, a saved measurement (it is worked out again each time the design
+  is opened), stiffness as an expression.
+- While a whole component is moved with Move/Copy, its soft parts are drawn straight: the renderer has one moving
+  layer.
+- `ui.render`, exported animations and the read-only pick of the control channel still see the straight part.
+- Tests in SolidCraft's own suite.
 
 ## What it does
 
@@ -373,7 +400,8 @@ Cloth on the graphics card (RTX 3090):
 coarser grid by itself. Most of the time is spent on steps and passes, whatever the size: 200 points take 10 ms.
 Without a graphics card there is no cloth.
 
-Measuring a boot takes 14 to 20 seconds and a spring 4 to 10, once for each shape. It belongs off the window thread, and the
+Measuring takes about half of what it did before 12-30: the shock's spring 3.4 s (was 6.7), a boot 8 to 10 s
+(estimated from the boot tests, 15 s against 27). It is done once for each shape. It belongs off the window thread, and the
 result is kept until the body changes. The part is drawn straight until then.
 
 The balanced arm has ten soft parts: two cables, three springs, two boots and three fingers. The
@@ -420,7 +448,8 @@ It passes when:
 4. ~~Cloth on the graphics card, the NeDO way.~~ Done 2026-12-29.
 5. The gripper's rubber on the same solver.
 6. Choose the method from the shape.
-7. The balanced arm, built in SolidCraft and exported as meshes, running on the test page.
+7. ~~A real assembly moving in SolidCraft: the shock absorber.~~ Done 2026-12-30 on a branch.
+8. The balanced arm, in SolidCraft.
 
 **Then SolidCraft, one behaviour in each pull request:**
 
