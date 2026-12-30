@@ -684,6 +684,15 @@ impl Blocks {
     }
 }
 
+/// The sum of the products of two rows, eight at a time.
+fn along(a: &[f64], b: &[f64]) -> f64 {
+    let (x, y) = (a.chunks_exact(8), b.chunks_exact(8));
+    let rest: f64 = x.remainder().iter().zip(y.remainder()).map(|(x, y)| x * y).sum();
+    let mut s = [0.0; 8];
+    for (x, y) in x.zip(y) { for i in 0..8 { s[i] += x[i] * y[i]; } }
+    rest + s.iter().sum::<f64>()
+}
+
 /// Blocks of cubes with a corner grid of their own, where walls that do not join inside a block
 /// get a block each: the coarse half of the fine solve.
 struct Cage {
@@ -693,8 +702,12 @@ struct Cage {
     rows: Vec<(usize, Vec<f32>)>,
 }
 impl Cage {
-    fn new(f: &Fine) -> Cage {
-        let q = if f.cubes.len() > 12000 { 4i32 } else { 3 };
+    /// What working the factor out may cost, in products: about a second.
+    const MOST: f64 = 6e9;
+    /// The finest cage that costs no more than that: as fine as the cubes for a slender part (a
+    /// coil, a hose), three or four cubes to a block for a wide one.
+    fn new(f: &Fine) -> Cage { (1..4).find_map(|q| Cage::with(f, q, Cage::MOST)).or_else(|| Cage::with(f, 4, f64::INFINITY)).unwrap_or(Cage { on: vec![], rows: vec![] }) }
+    fn with(f: &Fine, q: i32, most: f64) -> Option<Cage> {
         let n = f.keys.len();
         let c = |a: usize| [(a >> 2) & 1, (a >> 1) & 1, a & 1];
         let block = |k: &[i32; 3]| k.map(|a| a.div_euclid(q));
@@ -715,32 +728,32 @@ impl Cage {
             }
         }
         // number the corners along the part, so that the factor stays narrow
-        let mut place: HashMap<u32, (f64, f64)> = HashMap::new();
-        for i in 0..n { for k in 0..8u32 {
-            let r = top(&mut root, piece[i] * 8 + k);
-            let s: f64 = f.cubes[i].iter().map(|a| f.along[*a as usize]).sum();
-            let e = place.entry(r).or_default(); e.0 += s; e.1 += 8.0;
-        } }
-        let mut order: Vec<(f64, u32)> = place.iter().map(|(r, (s, w))| (s / w, *r)).collect();
+        let corner: Vec<[u32; 8]> = piece.iter().map(|p| std::array::from_fn(|k| top(&mut root, p * 8 + k as u32))).collect();
+        let mut place = vec![(0.0f64, 0.0f64); n * 8];
+        for (r, c) in corner.iter().zip(&f.cubes) {
+            let s: f64 = c.iter().map(|a| f.along[*a as usize]).sum();
+            for r in r { let e = &mut place[*r as usize]; e.0 += s; e.1 += 8.0; }
+        }
+        let mut order: Vec<(f64, u32)> = (0u32..).zip(&place).filter(|(_, (_, w))| *w > 0.0).map(|(r, (s, w))| (s / w, r)).collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        let name: HashMap<u32, u32> = order.iter().enumerate().map(|(i, o)| (o.1, i as u32)).collect();
+        let mut name = vec![0u32; n * 8];
+        for (i, o) in (0u32..).zip(&order) { name[o.1 as usize] = i; }
+        let corner: Vec<[u32; 8]> = corner.into_iter().map(|r| r.map(|r| name[r as usize])).collect();
+        let m = order.len() * 3;
+        let mut first: Vec<usize> = (0..m).collect();
+        for r in &corner {
+            let lo = r.iter().fold(u32::MAX, |a, b| a.min(*b)) as usize * 3;
+            for a in r { for d in 0..3 { let t = *a as usize * 3 + d; first[t] = first[t].min(lo); } }
+        }
+        if first.iter().enumerate().map(|(i, a)| ((i - a) as f64).powi(2)).sum::<f64>() > most { return None; }
         // each cube's corners inside its block, and the stiffness they carry to the block's
         let share = |k: &[i32; 3], a: usize| -> [f64; 8] {
             let p: [f64; 3] = std::array::from_fn(|d| (k[d].rem_euclid(q) + c(a)[d] as i32) as f64 / q as f64);
             std::array::from_fn(|b| (0..3).map(|d| if c(b)[d] == 1 { p[d] } else { 1.0 - p[d] }).product())
         };
         let mut made: HashMap<[i32; 3], Vec<[f64; 24]>> = HashMap::new();
-        let m = order.len() * 3;
-        let mut first: Vec<usize> = (0..m).collect();
         let mut on = vec![([0u32; 8], [0f32; 8]); f.nodes.len()];
-        let mut corner = vec![[0u32; 8]; n];
-        for i in 0..n {
-            let r: [u32; 8] = std::array::from_fn(|k| name[&top(&mut root, piece[i] * 8 + k as u32)]);
-            corner[i] = r;
-            let lo = r.iter().fold(u32::MAX, |a, b| a.min(*b)) as usize * 3;
-            for a in r { for d in 0..3 { let t = a as usize * 3 + d; first[t] = first[t].min(lo); } }
-            for a in 0..8 { on[f.cubes[i][a] as usize] = (r, share(&f.keys[i], a).map(|v| v as f32)); }
-        }
+        for i in 0..n { for a in 0..8 { on[f.cubes[i][a] as usize] = (corner[i], share(&f.keys[i], a).map(|v| v as f32)); } }
         let mut rows: Vec<(usize, Vec<f64>)> = first.iter().enumerate().map(|(i, &a)| (a, vec![0.0; i + 1 - a])).collect();
         let scale = f.young * f.size;
         for i in 0..n {
@@ -765,15 +778,15 @@ impl Cage {
             for j in *a..i {
                 let (b, up) = &before[j];
                 let lo = (*a).max(*b);
-                let s: f64 = row[lo - *a..j - *a].iter().zip(&up[lo - b..j - b]).map(|(x, y)| x * y).sum();
+                let s = along(&row[lo - *a..j - *a], &up[lo - b..j - b]);
                 row[j - *a] = (row[j - *a] - s) / up[j - b];
             }
             let end = i - *a;
-            let s: f64 = row[..end].iter().map(|x| x * x).sum();
+            let s = along(&row[..end], &row[..end]);
             let d = row[end];
             row[end] = (d - s).max(d * 1e-12).max(1e-300).sqrt();
         }
-        Cage { on, rows: rows.into_iter().map(|(a, r)| (a, r.into_iter().map(|v| v as f32).collect())).collect() }
+        Some(Cage { on, rows: rows.into_iter().map(|(a, r)| (a, r.into_iter().map(|v| v as f32).collect())).collect() })
     }
     /// Adds the cage's answer to the forces `r` to the moves `z`.
     fn ease(&self, r: &[Six], z: &mut [Six]) {
