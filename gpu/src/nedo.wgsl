@@ -18,7 +18,7 @@ struct Sizes {
     stiff: f32, reach: f32, gamma: f32, slip: f32,
     cell: f32, half_edge: f32, max_log: f32, far: f32,
     wind: vec4f, down: vec4f,                                             // gravity, m/s²; heavy is how much
-    block: f32, corners: u32, loss: f32,
+    block: f32, corners: u32, loss: f32, free_: u32,
 }
 @group(0) @binding(0) var<uniform> u: Sizes;
 @group(0) @binding(1) var<storage, read_write> s: array<vec4f>;          // everything that moves
@@ -30,7 +30,7 @@ struct Sizes {
 @group(0) @binding(7) var<storage, read_write> h: array<vec4<H>>;        // what the network holds of every point
 
 // sections of s, n long each
-const Z = 0u; const Y = 1u; const X0 = 2u; const V = 3u; const PV = 4u; const G = 5u; const LG = 6u; const LU = 7u;
+const Z = 0u; const Y = 1u; const X0 = 2u; const V = 3u; const RISE = 4u; const G = 5u; const LG = 6u; const LU = 7u;
 const PROP = 8u; const PIN = 9u; const BP = 10u; const BD = 11u; const BN = 12u; const REF = 13u; const DIR = 14u; const AIM = 15u; const TOPS = 16u;
 fn at(k: u32, i: u32) -> u32 { return k * u.n + i; }
 fn s_scale(c: u32) -> u32 { return TOPS * u.n + c; }                      // log of the step, per piece
@@ -67,7 +67,16 @@ fn carry(x: vec3f, d: vec3f) {
 // ------------------------------------------------------------------ forces of the material
 fn put(c: u32, f: vec3f) { s[s_force(c)] = vec4f(f, 0.0); }
 fn cand(i: u32) -> vec3f { return s[i].xyz; }
+fn before(i: u32) -> vec3f { return s[at(X0, i)].xyz; }
+// Beside its force an element writes down what an implicit step loses in it by itself: the work its force does at the end of the
+// step, less what the energy in it has grown.
+fn lost(c: u32, e: f32) { s[s_force(c)].w = e; }
+// A thread is as stiff as the passes of a step can carry, which is softer than a real one; so it stiffens as it gives, past TAUT.
+const TAUT = 0.08;
+fn thread(k: f32, e: f32) -> f32 { if (e < 0.0) { return 0.04 * k * e; } let q = e / TAUT; return k * e * (1.0 + q * q); }
+fn stored(k: f32, e: f32) -> f32 { if (e < 0.0) { return 0.02 * k * e * e; } let q = e / TAUT; return 0.5 * k * e * e * (1.0 + 0.5 * q * q); }
 
+fn sheet(c: vec4f, f0: vec3f, f1: vec3f) -> f32 { let j = length(cross(f0, f1)); return 0.5 * c.y * (dot(f0, f0) + dot(f1, f1) - 2.0 * j) + 0.5 * c.z * (j - 1.0) * (j - 1.0); }
 fn triangle(i: u32) {
     let k = u.t_tri + 3u * i; let xa = cand(t[k]); let d1 = cand(t[k + 1u]) - xa; let d2 = cand(t[k + 2u]) - xa;
     let q = u.m_tri + 4u * i; let dm = m[q]; let c = m[q + 1u]; let th = m[q + 2u]; let ka = m[q + 3u].xy;   // c: area, mu, bulk, slope
@@ -76,16 +85,17 @@ fn triangle(i: u32) {
     var der = (c.z * (j - 1.0) - c.y) / (2.0 * j);
     if (det < 1e-20) { der = c.w; }
     let p0 = c.x * (c.y * f0 + 2.0 * der * cross(f1, cr)); let p1 = c.x * (c.y * f1 + 2.0 * der * cross(cr, f0));
-    var g1 = p0 * dm.x + p1 * dm.z; var g2 = p0 * dm.y + p1 * dm.w;
+    var g1 = p0 * dm.x + p1 * dm.z; var g2 = p0 * dm.y + p1 * dm.w; let xb = before(t[k]); let b1 = before(t[k + 1u]) - xb; let b2 = before(t[k + 2u]) - xb;
+    let o0 = b1 * dm.x + b2 * dm.y; let o1 = b1 * dm.z + b2 * dm.w; var gone = dot(p0, f0 - o0) + dot(p1, f1 - o1) - c.x * (sheet(c, f0, f1) - sheet(c, o0, o1));
     // the threads along the warp and the weft
     for (var n = 0u; n < 2u; n++) {
         let v = select(th.xy, th.zw, n == 1u); let l3 = v.x * d1 + v.y * d2; let l = length(l3);
-        if (l > 1e-9) { let e = l - 1.0; let h = (ka[n] * select(e, 0.04 * e, e < 0.0) / l) * l3; g1 += v.x * h; g2 += v.y * h; }
+        if (l > 1e-9) { let e = l - 1.0; let h = (thread(ka[n], e) / l) * l3; g1 += v.x * h; g2 += v.y * h; let o = v.x * b1 + v.y * b2; let was = length(o) - 1.0; gone += dot(h, l3 - o) - stored(ka[n], e) + stored(ka[n], was); }
     }
     // the air in front of it: it pushes back with the square of the speed across the cloth
     var air = vec3f(0.0);
     if (u.wind.w > 0.0) { let nn = cross(d1, d2); let v = (xa + (d1 + d2) / 3.0 - (s[at(X0, t[k])].xyz + s[at(X0, t[k + 1u])].xyz + s[at(X0, t[k + 2u])].xyz) / 3.0) / u.dt - u.wind.xyz; let q = dot(v, nn) / max(length(nn), 1e-12); air = (u.wind.w * abs(q) * q / 6.0) * nn; }
-    put(3u * i, air - g1 - g2); put(3u * i + 1u, air + g1); put(3u * i + 2u, air + g2);
+    put(3u * i, air - g1 - g2); lost(3u * i, gone); put(3u * i + 1u, air + g1); put(3u * i + 2u, air + g2);
 }
 fn turned(n: vec3f, l: f32, g: vec3f) -> vec3f { return (g - n * dot(n, g)) / l; }
 fn angle(x0: vec3f, x1: vec3f, x2: vec3f, x3: vec3f) -> f32 { let a = cross(x2 - x0, x3 - x0); let b = cross(x3 - x1, x2 - x1); return atan2(dot(x3 - x2, cross(a, b)) / max(length(x3 - x2), 1e-9), dot(a, b)); }
@@ -96,23 +106,23 @@ fn hinge(i: u32) {
     let al = length(fi); let bl = length(se); let el = length(e);
     if (al < 1e-9 || bl < 1e-9 || el < 1e-6) { for (var j = 0u; j < 4u; j++) { put(c0 + j, vec3f(0.0)); } return; }
     let n1 = fi / al; let n2 = se / bl; let tg = e / el; let cr = cross(n1, n2); let co = dot(n1, n2); let si = dot(tg, cr);
-    let now = atan2(si, co); var pull = now;
-    if (u.loss > 0.0) { pull += u.loss / u.dt * (now - angle(s[at(X0, t[k])].xyz, s[at(X0, t[k + 1u])].xyz, s[at(X0, t[k + 2u])].xyz, s[at(X0, t[k + 3u])].xyz)); }      // what is lost inside the fabric as it bends
+    let now = atan2(si, co); let turned_ = now - angle(before(t[k]), before(t[k + 1u]), before(t[k + 2u]), before(t[k + 3u])); let pull = now + u.loss / u.dt * turned_;      // what is lost inside the fabric as it bends
     let sc = wt * pull / (co * co + si * si); let dc = -si * sc; let ds = co * sc;
     let g1 = turned(n1, al, dc * n2 + ds * cross(n2, tg)); let g2 = turned(n2, bl, dc * n1 + ds * cross(tg, n1)); let ge = turned(tg, el, ds * cr);
     let ga = cross(b1, g1); let gb = cross(g1, a1); let gc = cross(d1, g2); let gd = cross(g2, c1);
-    put(c0, -ga - gb); put(c0 + 1u, -gc - gd); put(c0 + 2u, ga + gd - ge); put(c0 + 3u, gb + gc + ge);
+    put(c0, -ga - gb); lost(c0, 0.5 * wt * turned_ * turned_); put(c0 + 1u, -gc - gd); put(c0 + 2u, ga + gd - ge); put(c0 + 3u, gb + gc + ge);
 }
 fn rod(i: u32) {
     let k = u.t_rod + 3u * i; let c0 = 3u * u.tris + 4u * u.hinges + 3u * i; let q = m[u.m_rod + i]; let xa = cand(t[k]); let xb = cand(t[k + 1u]);       // q: length, bend, pull, length of the next
-    let d = xb - xa; let n = length(d); let h = (q.z * (n - q.x) / max(n, 1e-9)) * d; var ga = -h; var gb = h; var gc = vec3f(0.0);
-    if (t[k + 2u] != NONE) { let b = (2.0 * q.y / (q.x + q.w)) * ((cand(t[k + 2u]) - xb) / q.w - d / q.x); ga += b / q.x; gb -= b * (1.0 / q.x + 1.0 / q.w); gc = b / q.w; }
-    put(c0, ga); put(c0 + 1u, gb); put(c0 + 2u, gc);
+    let d = xb - xa; let n = length(d); let was = before(t[k + 1u]) - before(t[k]); let more = n - length(was); var gone = 0.5 * q.z * more * more; let h = (q.z * (n - q.x) / max(n, 1e-9)) * d; var ga = -h; var gb = h; var gc = vec3f(0.0);
+    if (t[k + 2u] != NONE) { let c = (cand(t[k + 2u]) - xb) / q.w - d / q.x; let e = c - (before(t[k + 2u]) - before(t[k + 1u])) / q.w + was / q.x; gone += q.y / (q.x + q.w) * dot(e, e); let b = (2.0 * q.y / (q.x + q.w)) * c; ga += b / q.x; gb -= b * (1.0 / q.x + 1.0 / q.w); gc = b / q.w; }
+    put(c0, ga); lost(c0, gone); put(c0 + 1u, gb); put(c0 + 2u, gc);
 }
 fn sew(i: u32) {                      // three points of the cloth and four of a batten, whose shares of the seam add up to nothing
-    let k = u.t_sewn + 7u * i; let c0 = 3u * u.tris + 4u * u.hinges + 3u * u.rods + 7u * i; let q = m[u.m_sewn + 2u * i]; let r = m[u.m_sewn + 2u * i + 1u]; var d = vec3f(0.0);
-    for (var j = 0u; j < 4u; j++) { d += q[j] * cand(t[k + j]); if (j < 3u) { d += r[j] * cand(t[k + 4u + j]); } }
+    let k = u.t_sewn + 7u * i; let c0 = 3u * u.tris + 4u * u.hinges + 3u * u.rods + 7u * i; let q = m[u.m_sewn + 2u * i]; let r = m[u.m_sewn + 2u * i + 1u]; var d = vec3f(0.0); var e = vec3f(0.0);
+    for (var j = 0u; j < 4u; j++) { d += q[j] * cand(t[k + j]); e += q[j] * before(t[k + j]); if (j < 3u) { d += r[j] * cand(t[k + 4u + j]); e += r[j] * before(t[k + 4u + j]); } }
     let h = r.w * d; for (var j = 0u; j < 4u; j++) { put(c0 + j, q[j] * h); if (j < 3u) { put(c0 + 4u + j, r[j] * h); } }
+    lost(c0, 0.5 * r.w * dot(d - e, d - e));
 }
 fn tet(i: u32) {
     let k = u.t_tet + 4u * i; let c0 = 3u * u.tris + 4u * u.hinges + 3u * u.rods + 7u * u.sewn + 4u * i; let q = u.m_tet + 3u * i;
@@ -206,30 +216,43 @@ fn elements() -> u32 { return u.tris + u.hinges + u.rods + u.sewn + u.tets; }
 
 // ------------------------------------------------------------------ all forces on a point, and how large they are
 var<workgroup> sq: array<f32, 64>;
+var<workgroup> climb: array<vec2f, 64>;
+// A hand is the last part. It pulls a point towards its place in the hand like a spring, but never harder than at SLACK: cloth that
+// can go no further stays where it is, however far the hand goes on.
+const SLACK = 0.005;
+fn pinched(i: u32, x: vec3f, mass: f32) -> vec3f {
+    let grip = m[u.m_pin + i].w; if (grip == 0.0) { return vec3f(0.0); }
+    let k = pose(atomicLoad(&a[STEP]) + 1u, u.parts - 1u); let d = x - turn(m[k], m[u.m_pin + i].xyz) - m[k + 1u].xyz; return (grip * mass / (u.dt * u.dt) * min(1.0, SLACK / max(length(d), 1e-9))) * d;
+}
 @compute @workgroup_size(64) fn gather(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l: u32) {
-    let sl = u.t_slice + 2u * wg.x; let first = t[sl]; let count = t[sl + 1u]; sq[l] = 0.0;
+    let sl = u.t_slice + 2u * wg.x; let first = t[sl]; let count = t[sl + 1u]; sq[l] = 0.0; climb[l] = vec2f(0.0);
     if (l < count) {
         let i = first + l; let z = s[i].xyz; let mat = m[u.m_vert + i]; var g = mat.x * (z - s[at(Y, i)].xyz) / (u.dt * u.dt); g -= u.down.xyz * mat.x;
         let bn = s[at(BN, i)];
         if (bn.w > 0.0) { let load = pressed(dot(z - s[at(BP, i)].xyz, bn.xyz)); if (load > 0.0) { g += rubbing(z - s[at(X0, i)].xyz - s[at(BD, i)].xyz, bn.xyz, bn.w * load) - load * bn.xyz; } }
-        for (var k = t[u.t_at + i]; k < t[u.t_at + i + 1u]; k++) { g += s[s_force(t[u.t_corner + k])].xyz; }
+        var gone = 0.0; for (var k = t[u.t_at + i]; k < t[u.t_at + i + 1u]; k++) { let f = s[s_force(t[u.t_corner + k])]; g += f.xyz; gone += f.w; }
+        g += pinched(i, z, mat.x);
         let k = a_sum(i); let f = vec3i(bitcast<i32>(atomicLoad(&a[k])), bitcast<i32>(atomicLoad(&a[k + 1u])), bitcast<i32>(atomicLoad(&a[k + 2u])));
         g += vec3f(f) / sum_scale();
         atomicStore(&a[k], 0u); atomicStore(&a[k + 1u], 0u); atomicStore(&a[k + 2u], 0u);
         if (t[u.t_pin + i] != NONE) { g = vec3f(0.0); }
-        s[at(G, i)] = vec4f(g, 0.0); sq[l] = dot(g, g);
+        s[at(G, i)] = vec4f(g, gone); sq[l] = dot(g, g); let went = s[at(LU, i)]; if (went.w > 0.0) { climb[l] = vec2f(dot(s[at(LG, i)].xyz, went.xyz), dot(g, went.xyz)); }
     }
     workgroupBarrier();
-    if (l < 8u) { var o = 0.0; for (var k = l; k < 64u; k += 8u) { o += sq[k]; } sq[l] = o; }
+    if (l < 8u) { var o = 0.0; var c = vec2f(0.0); for (var k = l; k < 64u; k += 8u) { o += sq[k]; c += climb[k]; } sq[l] = o; climb[l] = c; }
     workgroupBarrier();
-    if (l == 0u) { s[s_sum(wg.x)] = vec4f(sq[0] + sq[1] + sq[2] + sq[3] + sq[4] + sq[5] + sq[6] + sq[7], 0.0, 0.0, 0.0); }
+    if (l == 0u) { var c = vec2f(0.0); for (var k = 0u; k < 8u; k++) { c += climb[k]; } s[s_sum(wg.x)] = vec4f(sq[0] + sq[1] + sq[2] + sq[3] + sq[4] + sq[5] + sq[6] + sq[7], c, 0.0); }
 }
+// A pass that left a piece with more energy than it found is taken back to where along its way the energy was least: both ends of
+// that way are on the right side of every plane, so all between them is.
+fn undone(c: vec2f) -> f32 { if (c.x + c.y <= 0.0) { return 0.0; } return clamp(c.y / max(c.y - c.x, 1e-30), 0.0, 1.0); }
+fn take_back(i: u32, part: f32) { if (part > 0.0 && t[u.t_pin + i] == NONE) { let d = s[at(LU, i)].xyz; s[i] = vec4f(s[i].xyz - part * d, 0.0); s[at(LU, i)] = vec4f((1.0 - part) * d, 1.0); s[at(G, i)] = mix(s[at(G, i)], s[at(LG, i)], part); } }
 @compute @workgroup_size(64) fn level(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l: u32) {
-    let c = u.t_comp + 4u * wg.x; let first = t[c]; let count = t[c + 1u]; var o = 0.0; for (var k = l; k < count; k += 64u) { o += s[s_sum(first + k)].x; } sq[l] = o;
+    let c = u.t_comp + 4u * wg.x; let first = t[c]; let count = t[c + 1u]; var o = 0.0; var b = vec2f(0.0); for (var k = l; k < count; k += 64u) { let q = s[s_sum(first + k)]; o += q.x; b += q.yz; } sq[l] = o; climb[l] = b;
     workgroupBarrier();
-    if (l < 8u) { var q = 0.0; for (var k = l; k < 64u; k += 8u) { q += sq[k]; } sq[l] = q; }
+    if (l < 8u) { var q = 0.0; var b = vec2f(0.0); for (var k = l; k < 64u; k += 8u) { q += sq[k]; b += climb[k]; } sq[l] = q; climb[l] = b; }
     workgroupBarrier();
-    if (l == 0u) { let q = sq[0] + sq[1] + sq[2] + sq[3] + sq[4] + sq[5] + sq[6] + sq[7]; s[s_rms(wg.x)] = vec4f(max(sqrt(q * m[u.m_comp + wg.x].x), 1e-30), 0.0, 0.0, 0.0); }
+    if (l == 0u) { let q = sq[0] + sq[1] + sq[2] + sq[3] + sq[4] + sq[5] + sq[6] + sq[7]; var b = vec2f(0.0); for (var k = 0u; k < 8u; k++) { b += climb[k]; } let back = undone(b); s[s_rms(wg.x)] = vec4f(max(sqrt(q * m[u.m_comp + wg.x].x), 1e-30), 0.0, back, 0.0); let g = s[s_scale(wg.x)]; s[s_scale(wg.x)] = vec4f(g.xyz + log(max(1.0 - back, 0.1)), g.w); }
 }
 
 // ------------------------------------------------------------------ the network, ROWS points at a time
@@ -271,7 +294,7 @@ fn onto(j: u32, count: u32, first: u32, o: u32, x: H4, keep: bool) -> H4 { if (j
     let ch = u.t_chunk + 3u * wg.x; let first = t[ch]; let count = t[ch + 1u]; let c = t[ch + 2u];
     if (l < ROWS) {
         var g = vec3f(0.0); var lg = vec3f(0.0); var lu = vec3f(0.0);
-        if (l < count) { let i = first + l; if (t[u.t_pin + i] == NONE) { let rms = s[s_rms(c)].x; g = soft(s[at(G, i)].xyz / rms); lg = soft(s[at(LG, i)].xyz / rms); lu = soft(s[at(LU, i)].xyz / max(exp(min(s[s_scale(c)].xyz, vec3f(u.max_log))), vec3f(1e-30))); } }
+        if (l < count) { let i = first + l; take_back(i, s[s_rms(c)].z); if (t[u.t_pin + i] == NONE) { let rms = s[s_rms(c)].x; g = soft(s[at(G, i)].xyz / rms); lg = soft(s[at(LG, i)].xyz / rms); lu = soft(s[at(LU, i)].xyz / max(exp(min(s[s_scale(c)].xyz, vec3f(u.max_log))), vec3f(1e-30))); } }
         xb[3u * l] = H4(vec4f(g, lg.x)); xb[3u * l + 1u] = H4(vec4f(lg.yz, lu.xy)); xb[3u * l + 2u] = H4(vec4f(lu.z, 0.0, 0.0, 0.0));
     }
     workgroupBarrier();
@@ -346,7 +369,7 @@ fn full(j: u32, n: u32) -> mat4x4f { let b = block(j, n); return mat4x4f(vec4f(b
     workgroupBarrier();
     if (l == 0u) {
         var r = vec4f(row(BC2)); for (var k = 0u; k < 24u; k++) { r += full(C2 + 4u * k, 1u) * pa[24u + k]; }
-        let q2 = min(s[s_scale(wg.x)].xyz, vec3f(u.max_log)) + 2.0 * tanh(clamp(r.xyz * 0.5, vec3f(-15.0), vec3f(15.0))) - 1.0; s[s_scale(wg.x)] = vec4f(max(q2, vec3f(-20.0)), 0.0);
+        let q2 = min(s[s_scale(wg.x)].xyz, vec3f(u.max_log)) + 2.0 * tanh(clamp(r.xyz * 0.5, vec3f(-15.0), vec3f(15.0))) - 1.0; s[s_scale(wg.x)] = vec4f(max(q2, vec3f(-20.0)), s[s_scale(wg.x)].w);
     }
 }
 const ONE = 0x3f800000u;
@@ -410,19 +433,22 @@ fn moved(i: u32) -> vec3f {           // as far as it may go: not through a plan
     if (u.surface == 0u || t[u.t_pin + i] != NONE || !strays(x + d, i)) { return x + d; }
     var lo = 0.0; var hi = 1.0; for (var k = 0u; k < 10u; k++) { let c = 0.5 * (lo + hi); if (strays(x + c * d, i)) { hi = c; } else { lo = c; } } atomicAdd(&a[LOST], 1u); return x + lo * d;
 }
-@compute @workgroup_size(64) fn settle(@builtin(global_invocation_id) id: vec3u) { let i = id.x; if (i >= u.n) { return; } let z = moved(i); s[at(LU, i)] = vec4f(z - s[i].xyz, 0.0); s[i] = vec4f(z, 0.0); }
+@compute @workgroup_size(64) fn settle(@builtin(global_invocation_id) id: vec3u) { let i = id.x; if (i >= u.n) { return; } let z = moved(i); s[at(LU, i)] = vec4f(z - s[i].xyz, 1.0); s[i] = vec4f(z, 0.0); }
 @compute @workgroup_size(64) fn settle_first(@builtin(global_invocation_id) id: vec3u) {
     let i = id.x; if (i == 0u && u.surface > 0u) { if (atomicLoad(&a[NVT]) > u.cap_vt || atomicLoad(&a[NEE]) > u.cap_ee) { atomicAdd(&a[LOST], 65536u); } atomicMax(&a[RUSH + 1u], atomicLoad(&a[RUSH])); atomicStore(&a[RUSH], 0u); }
-    if (i >= u.n) { return; } s[i] = vec4f(moved(i), 0.0); }
+    if (i >= u.n) { return; } s[i] = vec4f(moved(i), 0.0); s[at(LU, i)].w = 0.0; }
 
 // ------------------------------------------------------------------ a step: where it would go, and what lies near
 fn turn(q: vec4f, v: vec3f) -> vec3f { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
 fn back(q: vec4f, v: vec3f) -> vec3f { return turn(vec4f(-q.xyz, q.w), v); }
 fn pose(step: u32, part: u32) -> u32 { return u.m_pose + 2u * (step * u.parts + part); }
 fn to_skin(f: u32, l: vec3f) -> vec3f { let r = u.m_skin + 9u * f; return l - close_tri(m[r].xyz, m[r + 1u].xyz, m[r + 2u].xyz, l).at; }
+// The first guess of a step goes on as before and speeds up as every point lately did, taken over some 1 / TRUST steps. What a few
+// passes leave undone would else hold a cloth back again in every step: it would swing as if through syrup.
+const TRUST = 0.06;
 @compute @workgroup_size(64) fn predict(@builtin(global_invocation_id) id: vec3u) {
     let i = id.x; if (i >= u.n) { return; } let step = atomicLoad(&a[STEP]);
-    let x = s[i].xyz; let v = s[at(V, i)].xyz; let air = s[at(V, i)].w; s[at(X0, i)] = vec4f(x, 0.0); var y = x + u.dt * u.damp * v; var z = y; if (u.heavy > 0.0) { let way = u.down.xyz / u.heavy; z += clamp(dot(v - s[at(PV, i)].xyz, way) * u.dt, 0.0, u.heavy * u.dt * u.dt) * way; }
+    let x = s[i].xyz; let v = s[at(V, i)].xyz; let air = s[at(V, i)].w; s[at(X0, i)] = vec4f(x, 0.0); var y = x + u.dt * u.damp * v; var z = y + u.dt * u.dt * s[at(RISE, i)].xyz;
     let pin = t[u.t_pin + i]; if (pin != NONE) { let k = pose(step + 1u, pin); y = turn(m[k], m[u.m_pin + i].xyz) + m[k + 1u].xyz; z = y; s[at(PIN, i)] = vec4f(y, 0.0); }
     s[at(Y, i)] = vec4f(y, 0.0); s[at(PROP, i)] = vec4f(z, 0.0); s[at(AIM, i)] = vec4f(z, 0.0); atomicStore(&a[a_part(i)], ONE);
     if (u.surface > 0u) { atomicMax(&a[RUSH], bitcast<u32>(length(z - x - carried(x)))); }
@@ -450,8 +476,29 @@ fn to_skin(f: u32, l: vec3f) -> vec3f { let r = u.m_skin + 9u * f; return l - cl
     let e = l - c.at; let len = length(e); if (len > 1e-7) { n = select(-e, e, dot(e, n) >= 0.0) / len; }
     let q1 = turn(m[k1], c.at) + m[k1 + 1u].xyz; s[at(BP, i)] = vec4f(q1, f32(hit + 1u)); s[at(BD, i)] = vec4f(q1 - turn(m[k0], c.at) - m[k0 + 1u].xyz, f32(tri)); s[at(BN, i)] = vec4f(turn(m[k1], n), sqrt(m[u.m_part + hit].z * mat.y));
 }
+// What a step leaves unsolved, g, does work that is not there in the world: g . d. An implicit step loses some energy by itself: half
+// the mass times the change of speed squared, and what the elements wrote down. Where the work is more than that, a piece slows
+// down until its energy is what it was. So however little a step solved, no motion comes from nowhere. One step may take what others
+// lost, up to a fifth of the motion there is and that of the whole piece at SPARE, m/s: each only errs a little, this way or that.
+const SPARE = 0.3;
+var<workgroup> tw: array<vec2f, 64>;
+@compute @workgroup_size(64) fn weigh(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l: u32) {
+    let sl = u.t_slice + 2u * wg.x; let i = t[sl] + l; tw[l] = vec2f(0.0);
+    if (l < t[sl + 1u]) { take_back(i, s[s_rms(u32(m[u.m_vert + i].z))].z); let g = s[at(G, i)]; tw[l].x = -g.w; if (t[u.t_pin + i] == NONE) { let d = s[i].xyz - before(i); let v = d / u.dt; let e = v - s[at(V, i)].xyz; let half = 0.5 * m[u.m_vert + i].x; tw[l] += vec2f(dot(g.xyz, d) - half * dot(e, e), half * dot(v, v)); } }
+    workgroupBarrier();
+    if (l < 8u) { var o = vec2f(0.0); for (var k = l; k < 64u; k += 8u) { o += tw[k]; } tw[l] = o; }
+    workgroupBarrier();
+    if (l == 0u) { s[s_sum(wg.x)] = vec4f(tw[0] + tw[1] + tw[2] + tw[3] + tw[4] + tw[5] + tw[6] + tw[7], 0.0, 0.0); }
+}
+@compute @workgroup_size(64) fn mend(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l: u32) {
+    let c = u.t_comp + 4u * wg.x; let first = t[c]; let count = t[c + 1u]; var o = vec2f(0.0); for (var k = l; k < count; k += 64u) { o += s[s_sum(first + k)].xy; } tw[l] = o;
+    workgroupBarrier();
+    if (l < 8u) { var q = vec2f(0.0); for (var k = l; k < 64u; k += 8u) { q += tw[k]; } tw[l] = q; }
+    workgroupBarrier();
+    if (l == 0u) { let q = tw[0] + tw[1] + tw[2] + tw[3] + tw[4] + tw[5] + tw[6] + tw[7]; let owed = max(s[s_scale(wg.x)].w + q.x, -0.2 * q.y - 0.5 * SPARE * SPARE * m[u.m_comp + wg.x].z); s[s_scale(wg.x)].w = select(owed, max(owed - q.y, 0.0), owed > 0.0); s[s_rms(wg.x)].y = sqrt(clamp(1.0 - max(owed, 0.0) / max(q.y, 1e-20), 0.0, 1.0)); }
+}
 @compute @workgroup_size(64) fn finish(@builtin(global_invocation_id) id: vec3u) {
-    let i = id.x; if (i == 0u) { atomicAdd(&a[STEP], 1u); } if (i >= u.n) { return; } let v = s[at(V, i)]; s[at(PV, i)] = vec4f(v.xyz, 0.0); let d = s[i].xyz - s[at(X0, i)].xyz; s[at(V, i)] = vec4f(d / u.dt, 0.0);
+    let i = id.x; if (i == 0u) { atomicAdd(&a[STEP], 1u); } if (i >= u.n) { return; } let d = s[i].xyz - s[at(X0, i)].xyz; var keep = 1.0; if (i < u.free_) { keep = s[s_rms(u32(m[u.m_vert + i].z))].y; } let v = d / u.dt * keep; s[at(RISE, i)] = vec4f(mix(s[at(RISE, i)].xyz, (v - s[at(V, i)].xyz) / u.dt, TRUST), 0.0); s[at(V, i)] = vec4f(v, 0.0);
     if (u.surface > 0u) { carry(s[i].xyz, d); }
 }
 fn cell_of(x: vec3f) -> vec3i { return vec3i(floor(x / u.cell)); }

@@ -3,10 +3,12 @@ use softcore::{Grip, World, V3};
 use softcore_gpu::{curve, down, pose, up, Card, Laid, Part, Scene as Lay, Settings, NET, P};
 
 /// Steps a second, and in one frame.
-pub const RATE: f32 = 1200.0;
-pub const STEPS: u32 = 20;
+pub const RATE: f32 = 720.0;
+pub const STEPS: u32 = 12;
 /// How fast a hand can go, m/s.
 const HAND: f32 = 3.0;
+/// How strongly it pinches, as `Card::pinch` has it: some five times what the cloth weighs.
+pub const GRIP: f32 = 4.5;
 
 /// Where every part is: how it is turned, and its place.
 pub type Poses = Vec<([f32; 4], P)>;
@@ -82,13 +84,13 @@ impl Live {
     }
     /// Pinches the cloth at a point, about as much as two fingers do.
     pub fn grab(&mut self, g: Option<Grip>, world: &World) -> bool {
-        self.release(); let Some(i) = g.and_then(|g| self.point(&g, world)) else { return false }; let Some(card) = &mut self.card else { return false }; let at = down_v(self.was[i as usize]); let hand = self.lay.parts.len() as u32 - 1;
+        self.release(); let Some(i) = g.and_then(|g| self.point(&g, world)) else { return false }; let Some(card) = &mut self.card else { return false }; let at = down_v(self.was[i as usize]);
         let bound: std::collections::HashSet<u32> = self.lay.held.iter().map(|h| h.0).collect(); let cloth = self.laid.iter().find(|l| l.cloth.contains(&i)).map_or(i..i + 1, |l| l.cloth.clone());
         let holds: Vec<u32> = cloth.filter(|k| !bound.contains(k) && (*k == i || (down_v(self.was[*k as usize]) - at).len() < 0.011)).collect(); if holds.is_empty() { return false; }
-        for k in &holds { card.hold(*k, Some((hand, up_v(down_v(self.was[*k as usize]) - at)))); } self.hand = Some(Hand { at, to: at, holds }); true
+        for k in &holds { card.pinch(*k, Some(up_v(down_v(self.was[*k as usize]) - at)), GRIP); } self.hand = Some(Hand { at, to: at, holds }); true
     }
     pub fn drag(&mut self, to: V3) { if let Some(h) = &mut self.hand { h.to = to; } }
-    pub fn release(&mut self) { if let (Some(h), Some(card)) = (self.hand.take(), &mut self.card) { for k in h.holds { card.hold(k, None); } } }
+    pub fn release(&mut self) { if let (Some(h), Some(card)) = (self.hand.take(), &mut self.card) { for k in h.holds { card.pinch(k, None, 0.0); } } }
     pub fn part(&mut self, r: &softcore::Rigid, mesh: &softcore::Mesh) { self.lay.part(r, mesh); }
 }
 fn up_v(v: V3) -> P { up([v.x, v.y, v.z]) }

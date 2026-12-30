@@ -22,11 +22,11 @@ struct Sizes {
     t_tri: u32, t_hinge: u32, t_rod: u32, t_sewn: u32, t_tet: u32, t_at: u32, t_corner: u32, t_near: u32, t_link: u32, t_chunk: u32, t_slice: u32, t_comp: u32,
     t_edge: u32, t_face: u32, t_pin: u32, t_surface: u32, m_tri: u32, m_hinge: u32, m_rod: u32, m_sewn: u32, m_tet: u32, m_vert: u32, m_pin: u32, m_pose: u32,
     m_part: u32, m_node: u32, m_skin: u32, m_comp: u32, parts: u32, table: u32, cap_vt: u32, cap_ee: u32,
-    dt: f32, damp: f32, heavy: f32, radius: f32, stiff: f32, reach: f32, gamma: f32, slip: f32, cell: f32, half_edge: f32, max_log: f32, far: f32, wind: [f32; 4], down: [f32; 4], block: f32, corners: u32, loss: f32, _rest: f32,
+    dt: f32, damp: f32, heavy: f32, radius: f32, stiff: f32, reach: f32, gamma: f32, slip: f32, cell: f32, half_edge: f32, max_log: f32, far: f32, wind: [f32; 4], down: [f32; 4], block: f32, corners: u32, loss: f32, soft: u32,
 }
 
 /// The shader's entry points.
-pub const STEPS: [&str; 20] = ["forces", "gather", "level", "encode", "think", "pace", "propose", "clips", "settle", "settle_first", "predict", "finish", "clear", "insert", "search_vt", "search_ee", "shift", "tally", "runs", "runs_of_runs"];
+pub const STEPS: [&str; 22] = ["forces", "gather", "level", "encode", "think", "pace", "propose", "clips", "settle", "settle_first", "predict", "finish", "clear", "insert", "search_vt", "search_ee", "shift", "tally", "runs", "runs_of_runs", "weigh", "mend"];
 /// The buffers, in the order the shader has them; the first is a uniform.
 pub const BUFFERS: [&str; 8] = ["sizes", "state", "joins", "materials", "network", "pairs", "counts", "held in mind"];
 /// The buffers that the shader only reads.
@@ -101,7 +101,7 @@ impl Card {
             comp.extend([slice.len() as u32 / 2, (end - from).div_ceil(64) as u32, chunk.len() as u32 / 3, (end - from).div_ceil(rows_) as u32]);
             for k in (from..end).step_by(64) { slice.extend([k as u32, (end - k).min(64) as u32]); }
             for k in (from..end).step_by(rows_) { chunk.extend([k as u32, (end - k).min(rows_) as u32, z.comps]); }
-            let free = (from..end).filter(|&k| pin[k] == NONE).count().max(1); share.push([1.0 / (3 * free) as f32, 1.0 / (end - from) as f32, 0.0, 0.0]); z.comps += 1; from = end;
+            let free = (from..end).filter(|&k| pin[k] == NONE).count().max(1); share.push([1.0 / (3 * free) as f32, 1.0 / (end - from) as f32, (from..end).map(|k| scene.mass[order[k] as usize]).sum(), 0.0]); z.comps += 1; from = end;
         }
         z.chunks = chunk.len() as u32 / 3; z.slices = slice.len() as u32 / 2;
 
@@ -130,7 +130,7 @@ impl Card {
 
         z.table = (3 * n as u32).next_power_of_two().clamp(256, 32768); z.cap_vt = 24 * n as u32; z.cap_ee = 48 * n as u32;
         z.dt = 1.0 / set.rate; z.damp = set.keep.powf(z.dt); z.loss = set.loss; z.radius = set.near; z.stiff = set.stiff; z.reach = set.reach; z.gamma = 0.85; z.slip = 0.01; z.half_edge = 0.6 * length; z.cell = (length + set.reach).max(1e-5);
-        z.max_log = if set.layers { (0.5 * z.gamma * set.reach).ln() } else { 5.0 }; z.far = 0.05; z.corners = corner; z.block = 6.0 * length.max(0.004);
+        z.max_log = if set.layers { (0.5 * z.gamma * set.reach).ln() } else { 5.0 }; z.far = 0.05; z.corners = corner; z.block = 6.0 * length.max(0.004); z.soft = soft as u32;
 
         let vec4s = 16 * n + 2 * z.comps as usize + z.slices as usize + 24 * z.chunks as usize + corner as usize + skin.len() + 2 * edges.len(); let mut s = vec![[0.0f32; 4]; vec4s];
         for (k, &i) in order.iter().enumerate() { s[k] = four(&scene.x[i as usize]); } for c in 0..z.comps as usize { s[16 * n + c] = [1e-4f32.ln(), 1e-4f32.ln(), 1e-4f32.ln(), 0.0]; }
@@ -140,9 +140,10 @@ impl Card {
         Card { shader: code, start, set, elements: z.tris + z.hinges + z.rods + z.sewn + z.tets, z, place, soft, pin, on, new_pins: false, fresh: true, pairs: [0; 2] }
     }
 
-    /// Holds a point of the scene at a place on a part from the next run on, or lets it go.
-    pub fn hold(&mut self, point: u32, to: Option<(u32, P)>) {
-        let i = self.place[point as usize] as usize; self.pin[i] = to.map_or(NONE, |t| t.0); self.on[i] = to.map_or([0.0; 4], |t| four(&t.1)); self.new_pins = true;
+    /// Pinches a point of the scene from the next run on, at a place in the hand, which is the last part; or lets it go. It is pulled
+    /// there `grip` times as strongly as its own inertia holds it back in a step, and never harder than a few millimetres of that.
+    pub fn pinch(&mut self, point: u32, to: Option<P>, grip: f32) {
+        let i = self.place[point as usize] as usize; self.on[i] = to.map_or([0.0; 4], |l| [l[0], l[1], l[2], grip]); self.new_pins = true;
     }
     /// What to write before a run of so many steps. `pose` says where every part is: the way it is turned (x, y, z, w) and its
     /// place, first as it is now, then after each step.
@@ -178,6 +179,7 @@ impl Card {
                 if layers { go("clips", near); }
                 go("settle", by(z.n, 64));
             }
+            go("forces", by(self.elements, 64) + if layers { near } else { 0 }); go("gather", z.slices); go("level", z.comps); go("weigh", z.slices); go("mend", z.comps);
             go("finish", by(z.n, 64));
         }
         out

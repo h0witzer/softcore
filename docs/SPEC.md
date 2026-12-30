@@ -227,26 +227,42 @@ The network started from the authors' own and was trained further for thin fabri
   stretch, shear and bending.
 - **Battens.** A wooden batten sewn to the cloth is a part of its own. It bends by its section and its
   material, at any angle to the grain.
-- **Threads are softer than real ones**, as stiff as one step can carry across the cloth. They stretch by
-  up to 3 to 4 % in a hard flap.
+- **Threads are softer than real ones**, as stiff as the passes of one step can carry. They stiffen as they
+  give, from about 8 % on. In a hard flap they stretch by 3 to 4 %.
 
-Checked on 2026-12-29, all on the card:
+A frame takes 12 steps of 6 passes each (720 steps a second). Four things around the network keep a rough
+hand or a hard slider from blowing the cloth up:
+
+- **A hand is only so strong.** The mouse pulls like a pinch with a force limit, not like a clamp. Cloth that
+  can go no further stays where it is, however far the mouse goes on.
+- **A motor is only so strong.** The hubs of the wings turn at most 10 rad/s. A quicker beat takes a shorter
+  stroke, and the page shows the stroke the wings really make.
+- **No motion comes from nowhere.** What a step leaves unsolved would turn into speed. So every step adds up
+  the energy of each loose piece, and slows the piece down by what is not accounted for. A pass that leaves
+  more energy than it found is taken back.
+- **The first guess remembers.** Each step starts from how every point lately sped up. Without that the
+  passes hold the cloth back a little in every step, and it swings as if through syrup.
+
+Checked on 2026-12-30, all on the card:
 
 | Case | Result |
 |---|---|
 | Ash batten, sag of its tip | 21.5 mm, beam theory 21.3 mm |
 | Strip hanging over an edge, bending stiffness | silk, cotton and canvas 13 to 18 % below the value put in, with coarse and finer grids alike |
-| Hung curtain, 600 mm long | 1.6 mm longer; 0.9 % at most while it falls |
-| Drape test, share of the ring still covered | silk 39 %, cotton 51 %, canvas 84 % |
-| Half a second of swinging, against an exact solution, at the page's 1,200 steps a second | silk 15 mm off typically and 35 at worst, canvas 32 and 44, a batten 10 and 21; at 1,500 steps 11 and 23, 15 and 27, 3 and 7 |
-| 4 fabrics on a ball, a table and a block, hung, in wind; wings to 2.5 beats a second and 6 m/s | nothing crossed |
+| Hung curtain, 600 mm long | 0.7 mm longer; 0.5 % at most while it falls |
+| Drape test, share of the ring still covered | silk 42 %, cotton 52 %, canvas 84 % |
+| Two seconds of swinging by two corners, against a run with 13 times the work | silk 4 mm off on average, wool 5, cotton 6, canvas 13; the first swing keeps 93 to 97 % of its energy, the second 78 to 123 % |
+| 44 rough cases: 4 fabrics shaken, pulled through the floor and a ball, yanked and let go, in a gale of 8 m/s, wings with every slider at most and with the stroke slider jumping | nothing blew up, nothing crossed, and what is let go comes to rest |
+| The most any thread stretched in those | 37 %, apart from cloth hung in the gale: there silk 60 %, wool 54 %, cotton 47 % (99 of 100 threads under 24 %) |
+
+`gpu/examples/rough.rs` runs the 44 cases and `gpu/examples/lively.rs` the swinging.
 
 A cloth's motion is therefore believable and not exact, which is what this feature promises.
 
 ### Rubber on the same solver
 
 The solver also takes solid rubber. A clamped bar of 90 mm follows its exact motion to 0.3 mm typically and
-1.0 at worst, with 8 passes of the network in each step where cloth needs 3. Not done yet: finer cells (this
+1.0 at worst, with 8 passes of the network in each step where cloth needs 6. Not done yet: finer cells (this
 bar droops 3.3 mm where a beam droops 9.2), rubber's own surface against parts, and the gripper itself.
 
 ### What the crate has now
@@ -312,16 +328,17 @@ Measured on one core of the processor, for one frame. At 60 frames a second ther
 | Gripper with two rubber fingers | 9 to 10 ms, up to 17 | 13 ms |
 | One boot at 45° | 4 ms, up to 8 | 5 ms |
 | Lamp with two springs | 3.5 ms, up to 7 | 3 ms |
-| One spring dragged hard against a part | 5 to 18 ms, once 63 | 12 to 15 ms |
+| One spring pulled aside with the mouse | 5 to 18 ms | 4 to 9 ms |
+| Two springs jammed against the arm, the slowest frame | 233 ms | not tried |
 
 Cloth on the graphics card (RTX 3090):
 
 | Scene | Desktop | Browser |
 |---|---|---|
-| Two canvas wings with battens, 2,918 points | 12 ms | real time |
-| Cloth of 2,500 points, on something or in wind | 12 to 15 ms | real time |
-| Flyer with ten battens, 4,984 points | 16 ms | not tried |
-| A wing pulled hard with the mouse | not tried | 23 ms, 0.77 of real time |
+| Two canvas wings with battens, 2,918 points | 14 ms | real time, with little to spare |
+| Cloth of 2,500 points, hung or on something | 12 to 14 ms | real time |
+| A wing pulled hard with the mouse | not tried | 0.93 of real time to all of it |
+| Silk pulled off a table with the mouse | not tried | 0.81 of real time |
 
 **Only this one card is measured.** A laptop's card will be several times slower and needs a coarser cloth.
 Without a graphics card there is no cloth.
@@ -415,9 +432,11 @@ them soft comes after 7.
 - Bent further than its folds have room for, a boot passes a little into itself. The test boot does so
   past about 60°, and trembles a little there.
 - A spring pulled hard over a round bar trembles by less than 0.1 mm.
-- Pulled hard, cloth plays a little slower than real time (see Speed).
 - Stiff threads are the network's weak spot: very stiff silk swings 9 to 12 cm away from the exact motion within half a second.
-- Yanked about, the gripper can throw away the part it holds.
+- Yanked about, the gripper drops the part it holds.
+- A spring jammed against the arm with the mouse makes some frames slow, up to a quarter of a second on
+  the desktop. It does not blow up.
+- Light fabric in a gale stretches more than real fabric does (see Cloth).
 - Cloth does not touch other soft parts yet.
 - Very stiff rubber is untested in the cage. The gripper is tested from 0.4 to 1.2 MPa, about Shore A 10 to 30.
 

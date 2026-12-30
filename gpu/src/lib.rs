@@ -80,4 +80,4 @@ pub struct Settings {
     /// The most steps in one call.
     pub most: u32,
 }
-impl Default for Settings { fn default() -> Self { Settings { rate: 1500.0, passes: 3, down: [0.0, -9.81, 0.0], keep: 1.0, loss: 0.0, near: 0.002, stiff: 1000.0, reach: 0.003, layers: true, wind: [0.0; 3], air: 0.75, most: 50 } } }
+impl Default for Settings { fn default() -> Self { Settings { rate: 720.0, passes: 6, down: [0.0, -9.81, 0.0], keep: 1.0, loss: 0.0, near: 0.002, stiff: 1000.0, reach: 0.003, layers: true, wind: [0.0; 3], air: 0.75, most: 50 } } }

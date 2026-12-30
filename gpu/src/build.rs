@@ -19,7 +19,7 @@ const HINGE: f32 = 0.9;
 impl Settings {
     /// The stiffest a cloth's threads can be, N/m, so that the passes of one step still carry a pull across it: `weight` in
     /// kg/m², `size` between its points. Real threads are stiffer, but both stretch too little to see.
-    pub fn threads(&self, weight: f32, size: f32) -> f32 { weight * (size * self.passes as f32 * self.rate).powi(2) }
+    pub fn threads(&self, weight: f32, size: f32) -> f32 { weight * (0.83 * size * self.passes as f32 * self.rate).powi(2) }
 }
 
 impl Scene {

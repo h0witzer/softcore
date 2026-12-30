@@ -456,7 +456,7 @@ impl Chain {
         for i in 0..n { for r in 0..6 { shift[i][r] = (0..m).map(|c| moves[c / 4][i][r][c % 4] * push[c]).sum::<f64>() + (0..along.len()).map(|c| slid[c / 4][i][r][c % 4] * drag[c]).sum::<f64>(); } }
         (shift, hold, push.iter().any(|p| *p > 0.0), (0..m).any(|c| push[c] > 0.0 && own(c)).then_some(deep))
     }
-    /// One step of `h` seconds. `grab` pulls a vertex to a point, as a spring of 250 N/m.
+    /// One step of `h` seconds. `grab` pulls a vertex to a point, as `HAND` has it.
     pub(crate) fn step(&mut self, h: f64, gravity: V3, keep: f64, parts: &[Rigid], grab: Option<(usize, V3)>) {
         let n = self.x.len();
         let start = self.carrying();
@@ -526,7 +526,8 @@ impl Chain {
                 let j = j as usize;
                 let at = p3(self.vertex(v));
                 let d = sub(p3(to), at);
-                let d = mul(d, 0.08 / dot(d, d).sqrt().max(0.08));
+                let far = f64::from(crate::solve::HAND.1);
+                let d = mul(d, far / dot(d, d).sqrt().max(far));
                 let share = [1.0 - s, s];
                 let ways: [[[f64; 6]; 3]; 2] = std::array::from_fn(|k| {
                     let arm = sub(at, self.x[j + k]);
@@ -534,7 +535,7 @@ impl Chain {
                     for c in 0..3 { let mut u = [0.0; 3]; u[c] = 1.0; let t = cross(u, arm); for a in 0..3 { w[a][c] = share[k] * u[a]; w[a][c + 3] = share[k] * t[a]; } }
                     w
                 });
-                const PULL: f64 = 250.0;
+                const PULL: f64 = crate::solve::HAND.0 as f64;
                 for k in 0..2 { for a in 0..6 {
                     rhs[j + k][a][0] += PULL * (0..3).map(|c| ways[k][c][a] * d[c]).sum::<f64>();
                     for b in 0..6 { diag[j + k][a][b] += PULL * (0..3).map(|c| ways[k][c][a] * ways[k][c][b]).sum::<f64>(); }

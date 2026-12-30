@@ -76,6 +76,9 @@ impl Tether {
 }
 
 struct Tet { i: [u32; 4], inv: [[f32; 3]; 3], shear_give: f32, bulk_give: f32, rest_det: f32 }
+/// How a hand pulls: a spring, N/m; never harder than when it is this far away, m; and how fast it can go, m/s. However far the
+/// pointer jumps, nothing is torn after it.
+pub(crate) const HAND: (f32, f32, f32) = (250.0, 0.03, 3.0);
 /// The strongest pull a hose holds, N: a joint that asks for more stretches it.
 const MOST_PULL: f32 = 40.0;
 const LANES: usize = 4;
@@ -121,6 +124,8 @@ pub struct World {
     pins: Vec<(u32, usize, V3)>, clamps: Vec<(u32, usize, Quat)>,
     /// A point pulled towards a target (the pointer).
     pub grab: Option<(Grip, V3)>,
+    /// Where the hand is on its way to the pointer.
+    hand: Option<V3>,
     /// How hard soft bodies press on each part in the last step, N.
     pub pressed: Vec<f32>,
 }
@@ -275,8 +280,10 @@ impl World {
             r.pos += r.vel * h;
             r.q = r.q.plus(Quat { v: r.spin, w: 0.0 }.times(r.q), 0.5 * h).unit();
         }
+        let pulled = self.grab.map(|(g, to)| { let at = self.hand.unwrap_or_else(|| self.held_at(g)); let way = to - at; (g, at + way * (HAND.2 * h / way.len().max(1e-9)).min(1.0)) });
+        self.hand = pulled.map(|p| p.1);
         for (i, c) in self.chains.iter_mut().enumerate() {
-            let grab = self.grab.and_then(|(g, to)| match g { Grip::Chain { chain, vert } if chain == i => Some((vert, to)), _ => None });
+            let grab = pulled.and_then(|(g, to)| match g { Grip::Chain { chain, vert } if chain == i => Some((vert, to)), _ => None });
             c.step(h as f64, self.gravity, keep as f64, &self.rigids, grab);
         }
         for i in 0..self.x.len() {
@@ -291,11 +298,13 @@ impl World {
         for &(s, part, q) in &self.clamps { self.q[s as usize] = self.rigids[part].q.times(q); }
 
         let per = 1.0 / (h * h);
-        if let Some((Grip::Points(t), to)) = self.grab {
-            // a spring of 250 N/m, never past 20 N however far the pointer is
+        if let Some((Grip::Points(t), to)) = pulled {
             let d = to - t.at(&self.x);
-            let d = d * (0.08 / d.len().max(0.08));
-            t.push(&mut self.x, &self.w, d * (1.0 / (t.ease(&self.w) + 0.004 * per).max(1e-9)));
+            // where a hose there is pulled tight, the fingers slip rather than tear it
+            let near = |i: u32| i + 6 > t.i[0] && i < t.i[3] + 6;
+            let tight = self.segs.iter().filter(|g| near(g.a)).map(|g| (self.x[g.b as usize] - self.x[g.a as usize]).len() / g.len - 1.0).fold(0.0, f32::max);
+            let d = d * (HAND.1 / d.len().max(HAND.1) / (1.0 + (tight / 0.02).powi(2)));
+            t.push(&mut self.x, &self.w, d * (1.0 / (t.ease(&self.w) + per / HAND.0).max(1e-9)));
         }
         self.solve_rods(per);
         if self.looked % 4 == 0 { self.look_around(h); }
@@ -646,7 +655,11 @@ impl World {
     pub fn handle(&self, skin: &Skin, v: usize) -> Option<Grip> {
         match skin {
             Skin::Held { verts } => verts.get(v).map(|t| Grip::Points(*t)),
-            Skin::Rod { rod, verts } => verts.get(v).map(|&(s, _)| Grip::Points(Tether::one((rod.x0 + (s.round() as usize).min(rod.n)) as u32))),
+            Skin::Rod { rod, verts } => verts.get(v).map(|&(s, _)| {
+                // two fingers hold a stretch of it, not one point
+                let first = rod.x0 + (s.round() as usize).saturating_sub(1).min(rod.n - 3);
+                Grip::Points(Tether { i: std::array::from_fn(|k| (first + k) as u32), b: [0.25; 4] })
+            }),
             Skin::Chain { chain } => Some(Grip::Chain { chain: *chain, vert: v }),
             Skin::Batten { cloth, points, verts } => verts.get(v).map(|(s, _)| Grip::Cloth { cloth: *cloth, vert: points[s.round() as usize] as usize }),
             Skin::Cloth { cloth } => Some(Grip::Cloth { cloth: *cloth, vert: v }),

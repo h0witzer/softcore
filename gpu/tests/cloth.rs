@@ -3,8 +3,8 @@ use softcore::{cloth::*, v3, Mesh, Rigid, V3};
 use softcore_gpu::*;
 use std::f32::consts::PI;
 /// As the page runs it.
-const RATE: f32 = 1200.0;
-const STEPS: u32 = 20;
+const RATE: f32 = 720.0;
+const STEPS: u32 = 12;
 fn at(p: P) -> V3 { let p = down(p); v3(p[0], p[1], p[2]) }
 
 /// One cloth and the parts round it; `calm` is how fast it loses its speed, 1/s.

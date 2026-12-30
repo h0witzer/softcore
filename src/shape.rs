@@ -11,8 +11,8 @@ pub struct Solid {
     /// Ways out: of the face, its three edges and its three corners.
     out: Vec<[V3; 7]>,
     low: V3, step: f32, n: [usize; 3],
-    /// Each cell's triangles: first and count in `list`.
-    cells: Vec<(u32, u32)>, list: Vec<u32>,
+    /// Each cell's triangles: first and count in `list`, which has how far each is from the cell's middle, the nearest first.
+    cells: Vec<(u32, u32)>, list: Vec<(f32, u32)>,
     /// How far the part reaches from its origin.
     pub reach: f32,
 }
@@ -112,11 +112,12 @@ impl Solid {
             edge.sort_unstable();
             for (c, b) in next { near[c].push(b); }
         }
-        for some in &near {
+        for some in &mut near {
+            some.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             // any point of the cell is within half its diagonal of its middle
-            let best = some.iter().map(|s| s.0).fold(f32::INFINITY, f32::min) + 1.74 * self.step;
+            let best = some.first().map_or(0.0, |s| s.0) + 1.74 * self.step;
             let from = self.list.len() as u32;
-            self.list.extend(some.iter().filter(|s| s.0 <= best).map(|s| s.1));
+            self.list.extend(some.iter().filter(|s| s.0 <= best));
             self.cells.push((from, self.list.len() as u32 - from));
         }
     }
@@ -124,9 +125,12 @@ impl Solid {
     pub fn distance(&self, p: V3) -> (f32, V3) {
         let r = (p - self.low) * (1.0 / self.step);
         let at = |v: f32, n: usize| (v.max(0.0) as usize).min(n - 1);
-        let (from, count) = self.cells[at(r.x, self.n[0]) + self.n[0] * (at(r.y, self.n[1]) + self.n[1] * at(r.z, self.n[2]))];
+        let c = at(r.x, self.n[0]) + self.n[0] * (at(r.y, self.n[1]) + self.n[1] * at(r.z, self.n[2]));
+        let ((from, count), off) = (self.cells[c], (p - self.middle(c)).len() * 1.0001);
         let mut best = (f32::INFINITY, V3::ZERO, V3::Z);
-        for &t in &self.list[from as usize..(from + count) as usize] {
+        for &(far, t) in &self.list[from as usize..(from + count) as usize] {
+            // no triangle from here on can be nearer
+            if far > off && (far - off) * (far - off) > best.0 { break; }
             let (q, on) = nearest(p, &self.tris[t as usize]);
             let d = (p - q).len2();
             if d < best.0 { best = (d, q, self.out[t as usize][on]); }
