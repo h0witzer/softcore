@@ -93,7 +93,7 @@ impl Solid {
                 if d < reach { near[c].push((d, i as u32)); }
             } } }
         }
-        // the cells further off take over the nearest triangle of a neighbour, ring by ring
+        // the cells further off take over the nearest triangle of a neighbor, ring by ring
         let mut edge: Vec<usize> = (0..count).filter(|c| !near[*c].is_empty()).collect();
         while !edge.is_empty() {
             let mut next: HashMap<usize, (f32, u32)> = HashMap::new();

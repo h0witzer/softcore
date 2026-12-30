@@ -91,7 +91,7 @@ fn inside(q: [f32; 2], t: [[f32; 2]; 3]) -> Option<[f32; 3]> {
 /// past an end, where the first two or the last two are the same.
 pub fn curve(v: f32, s: [f32; 4]) -> [f32; 4] {
     let l = s[2] - s[1]; let z = (v - s[1]) / l; let (h1, h2) = (z * (1.0 - z) * (1.0 - z), z * z * (z - 1.0)); let e = z * z * (3.0 - 2.0 * z); let mut w = [0.0, 1.0 - e, e, 0.0];
-    // the slopes at the two points: over both neighbours, or over the one there is
+    // the slopes at the two points: over both neighbors, or over the one there is
     if s[1] > s[0] { let k = h1 * l / (s[2] - s[0]); w[2] += k; w[0] -= k; } else { w[2] += h1; w[1] -= h1; }
     if s[3] > s[2] { let k = h2 * l / (s[3] - s[1]); w[3] += k; w[1] -= k; } else { w[2] += h2; w[1] -= h2; }
     w

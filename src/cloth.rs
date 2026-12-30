@@ -131,7 +131,7 @@ pub fn crossed(x: &[V3], tris: &[[u32; 3]]) -> Vec<usize> {
     }).collect()
 }
 
-/// Whether an edge passes through a triangle, by more than a thousandth of a millimetre to each side: fabric that lies flat is
+/// Whether an edge passes through a triangle, by more than a thousandth of a millimeter to each side: fabric that lies flat is
 /// all in one plane, and rounding would find crossings in it that are not there.
 fn pierces(p: V3, q: V3, [a, b, c]: [V3; 3]) -> bool {
     let v = |a: V3, b: V3, c: V3, d: V3| {

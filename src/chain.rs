@@ -1,4 +1,4 @@
-//! A part run live from its measured frames ([`crate::fine`]): neighbours are joined by the
+//! A part run live from its measured frames ([`crate::fine`]): neighbors are joined by the
 //! stiffness the straight part was measured to have, all of them are solved together, and the
 //! mesh follows with its walls.
 #![allow(clippy::needless_range_loop)] // the sums read as they are written on paper
@@ -63,7 +63,7 @@ pub struct Chain {
     /// The part each end is joined to: the last slice there does not feel it, as a hook sits on its
     /// pin and a collar on its rim.
     pub joined: [Option<usize>; 2],
-    /// The points that feel parts; each slice's, in patches of neighbours; how far a slice's points
+    /// The points that feel parts; each slice's, in patches of neighbors; how far a slice's points
     /// are from its middle, and the farthest of all.
     felt: Vec<Vert>, slices: Vec<(Vec<Patch>, f64)>, wide: f64,
 }

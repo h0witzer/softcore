@@ -112,12 +112,12 @@ fn spaced(l: &[P], size: f32) -> Option<Vec<P>> {
     Some(out)
 }
 
-/// Points in whole micrometres, so that which side of a line one is on is never in doubt, and the triangles between them.
+/// Points in whole micrometers, so that which side of a line one is on is never in doubt, and the triangles between them.
 struct Net { at: Vec<[i64; 2]>, tris: Vec<[u32; 3]>, left: HashMap<[u32; 2], u32>, kept: HashSet<[u32; 2]>, own: HashSet<[u32; 2]>, sides: Vec<[u32; 2]>, last: u32 }
 /// Positive where `c` is left of the line from `a` to `b`.
 fn turn(a: [i64; 2], b: [i64; 2], c: [i64; 2]) -> i128 { (b[0] - a[0]) as i128 * (c[1] - a[1]) as i128 - (b[1] - a[1]) as i128 * (c[0] - a[0]) as i128 }
 impl Net {
-    /// One triangle a hundred metres wide around everything.
+    /// One triangle a hundred meters wide around everything.
     fn new() -> Net {
         const R: i64 = 100_000_000;
         let mut net = Net { at: vec![[-R, -R], [R, -R], [0, R]], tris: vec![], left: HashMap::new(), kept: HashSet::new(), own: HashSet::new(), sides: vec![], last: 0 };
@@ -226,7 +226,7 @@ mod tests {
         }
     }
     #[test]
-    fn a_slit_of_half_a_millimetre_stays_open() {
+    fn a_slit_of_half_a_millimeter_stays_open() {
         for cells in [6, 10, 23, 60] {
             let (points, tris, area) = of(&[[0.0, 0.0], [0.14975, 0.0], [0.14975, 0.2], [0.15025, 0.2], [0.15025, 0.0], [0.3, 0.0], [0.3, 0.3], [0.0, 0.3]], cells);
             // its end is narrower than a quarter of a cell, so the slit runs to a point

@@ -21,7 +21,7 @@ fn a_held_hose_sags_as_a_beam_does() {
 
 /// A straight hose twisted at its end stays straight until about 2 pi · 1.43 · EI / GJ (clamped
 /// ends), then kicks out sideways. The ends are held at the hose's full length, so it can bow only
-/// by the little it stretches: millimetres, against none before.
+/// by the little it stretches: millimeters, against none before.
 #[test]
 fn a_twisted_hose_kicks_out_past_its_critical_twist() {
     let side = |turns: f32| {

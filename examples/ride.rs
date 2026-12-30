@@ -44,7 +44,7 @@ fn main() {
     let on: Vec<Vec<u32>> = holds.iter().map(|h| held(&soft, h)).collect();
     let t = Instant::now();
     let part = match Straight::measure(&soft, stuff, &on, 12000.0) { Ok(p) => Arc::new(p), Err(e) => return println!("{}: {e}", a[0]) };
-    println!("{}: {} triangles, held by {:?}; measured in {:.1} s", a[0], soft.tris.len(), on.iter().map(Vec::len).collect::<Vec<_>>(), t.elapsed().as_secs_f64());
+    println!("{}: {} triangles, {} shown, held by {:?}; measured in {:.1} s", a[0], soft.tris.len(), part.triangles().0.len(), on.iter().map(Vec::len).collect::<Vec<_>>(), t.elapsed().as_secs_f64());
     let shapes: Vec<Arc<Solid>> = stiff.iter().map(|s| Arc::new(Solid::new(&stl(s)))).collect();
     for touches in [false, true] {
         if touches && (shapes.is_empty() || a[cut] == "~") { continue; }

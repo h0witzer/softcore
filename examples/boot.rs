@@ -49,7 +49,7 @@ fn main() {
         out.clear();
         w.pose(&skin, &mut out);
         let wide = out.iter().map(|p| v3(p.x, p.y, 0.0).len()).fold(0.0, f32::max);
-        // neighbouring folds: the room left between their walls, the smallest all round
+        // neighboring folds: the room left between their walls, the smallest all round
         let ring = mesh.verts.len() / 72;
         let room = (0..72).flat_map(|s| (0..7).map(move |f| (s, f))).map(|(s, f)| {
             let p = |fold: usize, k: usize| out[s * ring + 11 + 14 * fold + k];

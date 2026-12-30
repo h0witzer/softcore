@@ -2,7 +2,7 @@
 //! repeated, and what moves it. All the Canvas scene knows comes from here, also the wings it opens with.
 //!
 //! The board is looked at from above with the front up: x to the right, y forward, about the middle that everything turns
-//! or flaps about. On the wire and on the board lengths are in mm and angles in degrees; in here in metres and radians.
+//! or flaps about. On the wire and on the board lengths are in mm and angles in degrees; in here in meters and radians.
 use softcore::math::*;
 use crate::ease;
 use softcore::{Batten, Mesh, Rigid};
@@ -168,7 +168,7 @@ impl Design {
     /// How far out anything gets from the middle.
     pub fn reach(&self) -> f32 { self.ring().into_iter().chain(self.strips.iter().flat_map(|s| s.ends)).chain(self.holds.iter().map(|h| h.at)).map(|p| p[0].hypot(p[1])).fold(0.05, f32::max) }
     /// Why it cannot be built, for the page to say; 0 if it can. 1: no piece of canvas; 2: the outline crosses itself; 3: two copies
-    /// lie over each other; 4: larger than two metres to a side of the middle.
+    /// lie over each other; 4: larger than two meters to a side of the middle.
     pub fn trouble(&self) -> u32 {
         let ring = self.ring(); if self.corners.len() < 3 || self.area() < 4e-4 { return 1; } if self.reach() > 2.0 { return 4; }
         let e: Vec<_> = sides(&ring).collect(); if (0..e.len()).any(|i| (i + 2..e.len()).any(|j| (i > 0 || j + 1 < e.len()) && meet(e[i].0, e[i].1, e[j].0, e[j].1))) { return 2; }

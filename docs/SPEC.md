@@ -1,7 +1,7 @@
 # Soft parts in SolidCraft
 
-Status: draft, 2026-12-30. A shock absorber's spring bends live inside SolidCraft, on a branch that has not
-been pushed (`softcore-parts`). The solver is a separate crate (this repository). The owner has not been asked
+Status: draft, 2026-12-30. Five assemblies move live inside SolidCraft, the balanced arm with its ten soft parts
+among them, on a branch that has not been pushed (`softcore-parts`). The solver is a separate crate (this repository). The owner has not been asked
 yet.
 
 ## What runs in SolidCraft now
@@ -33,8 +33,12 @@ More assemblies run through the same door, 2026-12-30:
   light bulb. The fingers bend back over the glass and never go into it (0.00 mm, measured with the design's own
   meshes); each takes 5 ms a frame, 7 at worst.
 
+- The balanced arm of the test assembly below: ten soft parts at once. What it was measured at is with its list
+  of conditions.
+
 Contact: a soft part gives way to every stiff part that is in a contact set with it, by that part's own mesh, and
-the set no longer stops a joint at a soft part. Two stiff parts in one set still stop it, so a part between two
+the set no longer stops a joint at a soft part. When no set has two stiff parts, nothing is checked while a joint
+moves, and a pull costs what it does without contact sets. Two stiff parts in one set still stop it, so a part between two
 stiff ones that touch each other needs a set with each. It counts once the part has come to where its joints hold it.
 
 Not there yet:
@@ -107,7 +111,9 @@ whether a body is a solid or a surface.
 | any other | refused in the first version, with the reason |
 
 A spring's hook is not worked out as it swings on its pin. Both ends are held, and each points along the
-line from one pin to the other.
+line from one pin to the other. A revolute end turns about its own axis only, as far as that lets it. An end
+free to turn any way takes its twist from the other end, so that a pin never twists a spring; with two such
+ends the part goes round with the part its first joint is on.
 
 One joint **places** the part: it says where the straight body sits. SolidCraft records which one when
 the part is marked Soft or gets its first joint. The component's Soft settings show it as **Placed
@@ -126,11 +132,11 @@ boot over a wrist, the wrist needs its own joint inside the boot.
 - The part is drawn bent whenever it is held at two ends, also when nothing moves and when a design
   has just been opened.
 - After a move it swings, slows down and stops.
-- A cable or boot that is too short for the pose is drawn in the theme's warning colour. The Browser
+- A cable or boot that is too short for the pose is drawn in the theme's warning color. The Browser
   row says the same in words.
 - Clicking a bent part picks the same named face as on the straight part.
 - Pictures and motion study animations show the bent shape. STEP files and drawings show the straight
-  part, so there it can stick out through its neighbours. The export says so.
+  part, so there it can stick out through its neighbors. The export says so.
 
 ### Contact
 
@@ -260,7 +266,7 @@ code under Apache-2.0). It works like this:
 - Every step looks for the shape with the lowest energy. The energies are ordinary physics: threads that
   pull, fabric that shears and bends, wood that bends, seams, air, contact and friction.
 - A very small neural network says where each point should go next. It has 113,574 numbers (228 KB). It
-  sees one point and its neighbours, never the whole cloth, so any size and shape works. It does not
+  sees one point and its neighbors, never the whole cloth, so any size and shape works. It does not
   decide the result. The energies do.
 - **Layers never pass through each other.** Between every two pieces that could meet in a step lies a
   plane that neither may cross. This is geometry, whatever the network says.
@@ -287,7 +293,7 @@ hand or a hard slider from blowing the cloth up:
 - **No motion comes from nowhere.** What a step leaves unsolved would turn into speed. So every step adds up
   the energy of each loose piece, and slows the piece down by what is not accounted for. A pass that leaves
   more energy than it found is taken back. The step a piece may take never shrinks to nothing, though: before
-  12-30 a stiff spar could creep a few centimetres out of place and then jump back.
+  12-30 a stiff spar could creep a few centimeters out of place and then jump back.
 - **The first guess remembers.** Each step starts from how every point lately sped up. Without that the
   passes hold the cloth back a little in every step, and it swings as if through syrup.
 
@@ -383,9 +389,10 @@ ball held by friction alone.
   places off the window thread. Until that is done the part is drawn straight.
 - **Study time.** A study plays 24 steps a second at 1×. The soft motion uses that as its clock.
   Exported animations use the same clock, and each frame waits for the solver.
-- **Drawing.** The viewport keeps a part's triangles on the graphics card and uploads only its
-  placement. A soft part needs its vertices and normals uploaded every frame. This is new. Two
-  placements of one soft part have two shapes, so they cannot share one copy.
+- **Drawing.** The viewport keeps a part's triangles on the graphics card and uploads only its placement. A
+  soft part's points and normals go up for every frame in which it bends. Each point goes once, and the list
+  of which three make a triangle stays on the card: a sixth of the bytes of whole triangles. A part at rest
+  sends nothing. Two placements of one soft part have two shapes, so they cannot share one copy.
 - **The mesh.** The display mesh already lists which face each triangle belongs to (`tri_face`). The
   held face's name gives the held vertices from that. Long triangles on a straight cable are split
   along its length first.
@@ -421,14 +428,24 @@ Measuring takes about half of what it did before 12-30: the shock's spring 3.4 s
 (estimated from the boot tests, 15 s against 27). It is done once for each shape. It belongs off the window thread, and the
 result is kept until the body changes. The part is drawn straight until then.
 
-The balanced arm has ten soft parts: two cables, three springs, two boots and three fingers. The
-fingers will cost the most. My estimate is that the
-arm needs several cores on a desktop and larger cells in the browser. **This is not measured.** It is
-the first thing the balanced arm has to show.
+The balanced arm in SolidCraft (337,000 triangles, 12 cores, RTX 3090, a build without the release's link-time
+optimization):
+
+| | Before | Now |
+|---|---|---|
+| Frames a second while the arm is pulled with the pointer | 37 | 56 to 71, four runs |
+| The same arm with nothing soft | | 98, the screen's own limit |
+| The window's work for a frame while a study plays | 31 ms | 5.9 ms |
+
+Each soft part runs on a thread of its own, 1.5 to 2.5 ms a frame and a finger against the ball 4 to 6. What held
+the window up was not that but: whole triangles sent for every frame, a contact check with nothing in it that
+could stop a joint, and edge lines that bent every point again. **Only this one desktop is measured.**
+
+After the design is opened its parts are measured for about 15 seconds. Until then they are drawn straight.
 
 ## The test assembly: the balanced arm
 
-A desk-lamp arm with a rubber gripper. Every soft part is modelled straight.
+A desk-lamp arm with a rubber gripper. Every soft part is modeled straight.
 
 | Soft part | Material | Held by |
 |---|---|---|
@@ -446,14 +463,18 @@ Stiff joints: shoulder, elbow, wrist (inside the boot), and three jaw slides lin
 The ball is joined to the gripper. In the first version friction does not carry it, because a soft
 part does not move a stiff one. The three fingers and the ball are one contact set.
 
-It passes when:
+| It passes when | 2026-12-30 |
+|---|---|
+| 1. The shoulder, elbow and wrist move through their full range with every soft part joined. | Yes, at all eight corners of the range. |
+| 2. The springs' ends stay on their pins and the boots' ends stay on their rings. | Yes. |
+| 3. The fingers squash against the ball and spring back when the jaws open. | They bend along it, 0.15 mm into it at most, and stand straight again. The rubber bends more than it squashes. |
+| 4. Letting go of a fast drag makes the cables swing and settle. Then nothing uses the processor. | Yes, within a second. |
+| 5. The bill of materials and mass are the same in every pose. | Yes, 2.02 kg in five poses. |
+| 6. Dragging it stays at 60 frames a second on a desktop. | About 60: 56 to 71 in four runs. |
 
-1. The shoulder, elbow and wrist move through their full range with every soft part joined.
-2. The springs' ends stay on their pins and the boots' ends stay on their rings.
-3. The fingers squash against the ball and spring back when the jaws open.
-4. Letting go of a fast drag makes the cables swing and settle. Then nothing uses the processor.
-5. The bill of materials and mass are the same in every pose.
-6. Dragging it stays at 60 frames a second on a desktop.
+Deepest in a stiff part without a contact set, over the whole range: 0.37 mm (the rear cable where it goes into its
+fitting). Only the fingers and the front cable have a contact set. The boots have none: it costs 40 ms a frame and
+changes nothing to be seen.
 
 ## Order of work
 
@@ -466,9 +487,9 @@ It passes when:
 5. The gripper's rubber on the same solver.
 6. Choose the method from the shape.
 7. ~~A real assembly moving in SolidCraft: the shock absorber.~~ Done 2026-12-30 on a branch.
-8. The balanced arm, in SolidCraft.
+8. ~~The balanced arm, in SolidCraft.~~ Done 2026-12-30 on the same branch.
 
-**Then SolidCraft, one behaviour in each pull request:**
+**Then SolidCraft, one behavior in each pull request:**
 
 | # | Pull request | What a person can do after it |
 |---|---|---|

@@ -141,7 +141,7 @@ impl Card {
     }
 
     /// Pinches a point of the scene from the next run on, at a place in the hand, which is the last part; or lets it go. It is pulled
-    /// there `grip` times as strongly as its own inertia holds it back in a step, and never harder than a few millimetres of that.
+    /// there `grip` times as strongly as its own inertia holds it back in a step, and never harder than a few millimeters of that.
     pub fn pinch(&mut self, point: u32, to: Option<P>, grip: f32) {
         let i = self.place[point as usize] as usize; self.on[i] = to.map_or([0.0; 4], |l| [l[0], l[1], l[2], grip]); self.new_pins = true;
     }

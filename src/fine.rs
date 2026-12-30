@@ -149,7 +149,7 @@ pub struct Measured {
     /// Each frame's middle, mass, and turning inertia about its middle. The first is the held end;
     /// the last is the other held end if there is one.
     pub mid: Vec<P3>, pub mass: Vec<f64>, pub inertia: Vec<[[f64; 3]; 3]>, pub far_held: bool,
-    /// Between neighbours: where they are compared, and the 6 x 6 stiffness (move, turn).
+    /// Between neighbors: where they are compared, and the 6 x 6 stiffness (move, turn).
     pub joint: Vec<P3>, pub stiff: Vec<M6>,
     /// The vertices asked for.
     pub verts: Vec<Vert>,

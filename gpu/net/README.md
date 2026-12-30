@@ -6,7 +6,7 @@ It started as NeDO's checkpoint of 2026-12-08 (https://github.com/zhojyu/nedo, A
 200,000 passes on small scenes of our own: sheets, wings with battens, and rubber, at 300 to 2,400 steps a second,
 with NeDO's own way of training (the energy of the step is the loss, no examples to copy). That took 40 minutes on an RTX 3090.
 
-Distance from the exact motion over half a second (the batten 0.6 s), typical and worst, in millimetres, at 1,500 steps a second and three passes:
+Distance from the exact motion over half a second (the batten 0.6 s), typical and worst, in millimeters, at 1,500 steps a second and three passes:
 
 | motion | NeDO, 2026-12-08 | NeDO, 2026-12-28 | this one |
 |---|---|---|---|

@@ -1,7 +1,7 @@
 //! Softcore's solver on the graphics card: the Neural Deformable Optimizer (NeDO) of Zhou, Zhou, Cao,
 //! Macklin and Chen, 2026. Cloth, battens and rubber are one kind of thing here: points with mass and
 //! an energy. Each short step of time is a search for the lowest energy, and a very small network
-//! (113,574 numbers) that sees only a point and its neighbours says where every point should go next.
+//! (113,574 numbers) that sees only a point and its neighbors says where every point should go next.
 //! Whatever it says, no two layers may pass: between every two pieces that could meet lies a plane that
 //! neither may cross.
 //!

@@ -10,6 +10,7 @@
 //! It touches the stiff parts it is given ([`Soft::among`]), each by its own mesh. It gives way to
 //! them; they never do.
 use crate::fine::{thickness, Fine, Measured, P3};
+use crate::math::Turn;
 use crate::{Mesh, Quat, Rigid, Skin, Solid, World, V3};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -76,7 +77,7 @@ fn apart(p: P3, t: &[P3; 3]) -> f64 {
 }
 
 impl Straight {
-    /// Measures `mesh` (closed, metres, as the part was modeled). `held` has, for each place that
+    /// Measures `mesh` (closed, meters, as the part was modeled). `held` has, for each place that
     /// holds it, the triangles held there. About `cubes` cubes fill it: 10,000 is quick, 30,000
     /// closer to the real stiffness.
     pub fn measure(mesh: &Mesh, stuff: Stuff, held: &[Vec<u32>], cubes: f64) -> Result<Straight, Cannot> {
@@ -108,7 +109,7 @@ impl Straight {
         let mut normals = vec![];
         Mesh::normals(&shown.verts, &shown.tris, &mut normals);
         let skin: Vec<(P3, P3)> = shown.verts.iter().zip(&normals).map(|(v, n)| (p(*v), p(*n))).collect();
-        let full = Fine::new(&shown, size, stuff.young, stuff.poisson, stuff.density, who);
+        let full = Fine::new(mesh, size, stuff.young, stuff.poisson, stuff.density, who);
         if full.cubes.is_empty() { return Err(Cannot::Hollow); }
         if !full.end.contains(&1) || (held.len() == 2 && !full.end.contains(&2)) || !(full.path > size && full.path.is_finite()) { return Err(Cannot::Apart); }
         let made = full.measure(48, &skin);
@@ -130,19 +131,19 @@ impl Straight {
         for w in points.windows(2) { walk(self, w[0], w[1], &mut out)?; }
         Some(out)
     }
-    /// Brings a bent mesh worked out for the places `from` along to `to`, where what holds it has
-    /// gone since: each vertex goes with the holds beside it. For a picture drawn a moment after the
-    /// solve, so that the part never comes off what holds it.
-    pub fn carry(&self, verts: &mut [V3], from: &[Place], to: &[Place]) {
+    /// Where the vertices of a bent mesh worked out for the places `from` are with the holds at `to`,
+    /// where they have gone since: each vertex goes with the holds beside it. For a picture drawn a
+    /// moment after the solve, so that the part never comes off what holds it.
+    pub fn carried(&self, verts: &[V3], from: &[Place], to: &[Place]) -> Vec<V3> {
         let go: Vec<Place> = from.iter().zip(to).map(|(a, b)| { let q = b.0.times(a.0.conj()).unit(); (q, b.1 - q.rot(a.1)) }).collect();
         let last = (self.made.mid.len() - 1) as f32;
-        let still = |g: &Place| g.1.len() < 1e-7 && g.0.v.len() < 1e-7;
-        if go.iter().all(still) { return; }
-        for (v, (j, s, ..)) in verts.iter_mut().zip(&self.made.verts) {
-            let way = (*j as f32 + *s as f32) / last;
-            let by = |g: Option<&Place>| g.map_or(*v, |g| g.0.rot(*v) + g.1);
-            *v = by(go.first()).lerp(by(go.get(1).or(go.first())), way);
-        }
+        if go.iter().all(|g| g.1.len() < 1e-7 && g.0.v.len() < 1e-7) { return verts.to_vec(); }
+        let go: Vec<(Turn, V3)> = go.iter().map(|g| (Turn::of(g.0), g.1)).collect();
+        let (Some(a), Some(b)) = (go.first(), go.get(1).or(go.first())) else { return verts.to_vec() };
+        verts.iter().zip(&self.made.verts).map(|(v, (j, s, ..))| {
+            let by = |(turn, by): &(Turn, V3)| turn.rot(*v) + *by;
+            by(a).lerp(by(b), (*j as f32 + *s as f32) / last)
+        }).collect()
     }
     /// How many cubes filled it.
     pub fn cubes(&self) -> usize { self.made.cubes }

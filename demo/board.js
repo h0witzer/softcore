@@ -1,7 +1,7 @@
 // The board: a flat piece of canvas drawn beside its flight. Lengths in mm, angles in degrees; x to the right, y forward, about the
 // middle that everything turns or flaps about. The solver reads the same list of numbers (demo/src/design.rs).
 const SAMPLES=["Flapping wings","Aerial screw","Windmill","Jellyfish","Sail","Feathered wings","Blank sheet"],WOODS=["Ash","Spruce","Bamboo","Balsa"],WOODTINT=["#b98a54","#d9b98a","#cdb260","#e6d5b4"],TINT=["#a8323a","#e8e6df","#64748a","#dccba6"];
-const MOTIONS=["Held still","Flaps","A motor turns it","The wind turns it"],TROUBLE=["","There is no piece of canvas yet.","The outline crosses itself.","The copies lie over each other.","It is larger than two metres from its middle."];
+const MOTIONS=["Held still","Flaps","A motor turns it","The wind turns it"],TROUBLE=["","There is no piece of canvas yet.","The outline crosses itself.","The copies lie over each other.","It is larger than two meters from its middle."];
 const board={d:null,tool:"move",sel:null,drag:null,pend:null,line:null,at:[0,0],scale:1,mid:[0,0],past:[],next:[],wide:0,open:true,soon:0,said:""};
 const svg=$("draw"),hyp=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]),mix2=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t],esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
 const KEYS=["copies","motion","fabric","rate","stroke","wind","tilt","slack","rise"];

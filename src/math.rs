@@ -4,7 +4,7 @@ use std::ops::{Add, AddAssign, Mul, Neg, Sub, SubAssign};
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct V3 { pub x: f32, pub y: f32, pub z: f32 }
-pub const fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+#[inline] pub const fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
 impl V3 {
     pub const ZERO: V3 = v3(0.0, 0.0, 0.0);
     pub const X: V3 = v3(1.0, 0.0, 0.0);
@@ -48,7 +48,7 @@ impl Quat {
     #[inline] pub fn plus(self, o: Quat, s: f32) -> Quat { Quat { v: self.v + o.v * s, w: self.w + o.w * s } }
     #[inline] pub fn unit(self) -> Quat { let l = 1.0 / (self.v.len2() + self.w * self.w).sqrt().max(1e-12); Quat { v: self.v * l, w: self.w * l } }
     #[inline] pub fn rot(self, p: V3) -> V3 { let t = self.v.cross(p) * 2.0; p + t * self.w + self.v.cross(t) }
-    pub fn blend(self, o: Quat, t: f32) -> Quat {
+    #[inline] pub fn blend(self, o: Quat, t: f32) -> Quat {
         let s = if self.v.dot(o.v) + self.w * o.w < 0.0 { -t } else { t };
         Quat { v: self.v * (1.0 - t), w: self.w * (1.0 - t) }.plus(o, s).unit()
     }
@@ -58,6 +58,6 @@ impl Quat {
 #[derive(Clone, Copy)]
 pub struct Turn([V3; 3]);
 impl Turn {
-    pub fn of(q: Quat) -> Turn { Turn([q.rot(V3::X), q.rot(V3::Y), q.rot(V3::Z)]) }
+    #[inline] pub fn of(q: Quat) -> Turn { Turn([q.rot(V3::X), q.rot(V3::Y), q.rot(V3::Z)]) }
     #[inline] pub fn rot(&self, p: V3) -> V3 { self.0[0] * p.x + self.0[1] * p.y + self.0[2] * p.z }
 }

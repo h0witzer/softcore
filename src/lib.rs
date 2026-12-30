@@ -16,7 +16,7 @@
 //! The assembly's parts are [`Rigid`]s: driven by joints (infinite mass) or free. The method of the
 //! other three is XPBD in small steps (Macklin et al. 2016, 2019), with Cosserat rods (Kugelstadt and Schömer
 //! 2016) and the stable neo-Hookean tetrahedron (Macklin and Müller 2021). Materials take real
-//! units (metres, kilograms, seconds, pascals). It is made to look and act plausibly at viewport
+//! units (meters, kilograms, seconds, pascals). It is made to look and act plausibly at viewport
 //! rates, not to give stresses.
 #![forbid(unsafe_code)]
 mod chain;
@@ -38,6 +38,6 @@ pub use solve::{Grip, Rigid, Rod, Skin, Tether, World};
 /// Rubber: Young's modulus (Pa), Poisson's ratio, density (kg/m³).
 #[derive(Clone, Copy, Debug)]
 pub struct Rubber { pub young: f32, pub poisson: f32, pub density: f32 }
-/// Hose or cable: bending stiffness EI and twist stiffness GJ (N·m²), mass a metre, radius (m).
+/// Hose or cable: bending stiffness EI and twist stiffness GJ (N·m²), mass a meter, radius (m).
 #[derive(Clone, Copy, Debug)]
 pub struct Hose { pub bend: f32, pub twist: f32, pub mass_per_m: f32, pub radius: f32 }

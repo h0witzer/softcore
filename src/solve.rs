@@ -115,7 +115,7 @@ pub struct World {
     pub x: Vec<V3>, was: Vec<V3>, pub v: Vec<V3>, pub w: Vec<f32>,
     pub q: Vec<Quat>, q_was: Vec<Quat>, spin: Vec<V3>, qw: Vec<f32>,
     tets: Vec<Tet>, segs: Vec<Seg>, turns: Vec<Turn>, touches: Vec<Touch>,
-    /// Each lattice cell's layer and colour, its packed tetrahedra, and the particle empty lanes use.
+    /// Each lattice cell's layer and color, its packed tetrahedra, and the particle empty lanes use.
     cells: Vec<(u32, u8)>, packs: Vec<Pack>, idle: Option<u32>,
     /// The (part, point) pairs worth looking at, and steps since they were listed.
     near: Vec<(u32, u32)>, looked: u32,
@@ -225,7 +225,7 @@ impl World {
         let mut corner: HashMap<[usize; 3], u32> = HashMap::new();
         let mut tet_at = vec![usize::MAX; fill.len()];
         let (mu, la) = (m.young / (2.0 * (1.0 + m.poisson)), m.young * m.poisson / ((1.0 + m.poisson) * (1.0 - 2.0 * m.poisson)));
-        // six tetrahedra a cell, all along its long diagonal, so neighbours meet face to face
+        // six tetrahedra a cell, all along its long diagonal, so neighbors meet face to face
         const WAYS: [[usize; 3]; 6] = [[0, 1, 2], [1, 2, 0], [2, 0, 1], [0, 2, 1], [2, 1, 0], [1, 0, 2]];
         let x0 = self.x.len();
         let mut mass: Vec<f32> = Vec::new();
@@ -309,7 +309,7 @@ impl World {
         self.solve_rods(per);
         if self.looked % 4 == 0 { self.look_around(h); }
         self.looked = self.looked.wrapping_add(1);
-        // there and back, so that no order of solving favours a direction
+        // there and back, so that no order of solving favors a direction
         for r in &mut self.pressed { *r = 0.0; }
         for back in [false, true] {
             self.solve_tets(per, back);
@@ -378,7 +378,7 @@ impl World {
 
     /// Packs the lattices' cells for [`World::solve_tets`], layer by layer along each part's
     /// longest side: a sweep carries a push from a finger's root to its tip in one go. In a
-    /// layer, cells of one colour share no particle, so four of them can move at once.
+    /// layer, cells of one color share no particle, so four of them can move at once.
     fn pack(&mut self) {
         self.packs.clear();
         let idle = *self.idle.get_or_insert_with(|| { self.x.push(V3::ZERO); self.was.push(V3::ZERO); self.v.push(V3::ZERO); self.w.push(0.0); self.x.len() as u32 - 1 });

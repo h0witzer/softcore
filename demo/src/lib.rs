@@ -14,7 +14,7 @@ const DARK: V3 = v3(0.23, 0.26, 0.30);
 const RUBBER: V3 = v3(0.13, 0.15, 0.17);
 const ORANGE: V3 = v3(0.93, 0.45, 0.13);
 const WOOD: V3 = v3(0.70, 0.50, 0.30);
-/// The fabrics to choose from, and their colours.
+/// The fabrics to choose from, and their colors.
 const FABRICS: [(Fabric, V3); 4] = [(Fabric::SILK, v3(0.62, 0.13, 0.17)), (Fabric::COTTON, v3(0.90, 0.89, 0.86)), (Fabric::WOOL, v3(0.33, 0.40, 0.47)), (Fabric::CANVAS, v3(0.86, 0.79, 0.64))];
 const BLUE: V3 = v3(0.20, 0.48, 0.78);
 
@@ -23,9 +23,9 @@ pub struct Scene {
     /// The settings on their way to where the sliders are: what drives a part never jumps, and wind and strokes start from none.
     eased: [f32; 6],
     skins: Vec<(Skin, usize)>, rod: Option<Rod>, free: usize,
-    /// The hose's vertices and their colours, for turning it red where it is too short.
+    /// The hose's vertices and their colors, for turning it red where it is too short.
     hose: std::ops::Range<usize>, black: Vec<V3>,
-    pub verts: Vec<V3>, normals: Vec<V3>, colours: Vec<V3>,
+    pub verts: Vec<V3>, normals: Vec<V3>, colors: Vec<V3>,
     /// Where each vertex lies on its flat piece of fabric, m, and which fabric it is, from 1; 0 for none.
     weave: Vec<V3>, pub tris: Vec<[u32; 3]>, pub stats: [f32; 4],
     /// How many steps of this frame are done, and the pressing summed over them.
@@ -47,23 +47,23 @@ impl Scene {
     /// The canvas scene with what is drawn on the board, its canvas laid out with about so many points.
     pub fn of(d: Design, points: f32) -> Scene { Scene::with(2, [d.rate, d.wind, d.stroke * 180.0 / PI, d.fabric as f32, 0.0, 0.0], d, points) }
     fn with(kind: u32, set: [f32; 6], design: Design, points: f32) -> Scene {
-        let mut s = Scene { world: World::new(), kind, t: 0.0, steps: 16, set, eased: set, skins: vec![], rod: None, free: usize::MAX, hose: 0..0, black: vec![], verts: vec![], normals: vec![], colours: vec![], weave: vec![], tris: vec![], stats: [0.0; 4], done: 0, sum: 0.0, live: None, design, hubs: vec![], beat: 0.0, speed: 0.0, heavy: 0.0, lazy: 1.0 };
+        let mut s = Scene { world: World::new(), kind, t: 0.0, steps: 16, set, eased: set, skins: vec![], rod: None, free: usize::MAX, hose: 0..0, black: vec![], verts: vec![], normals: vec![], colors: vec![], weave: vec![], tris: vec![], stats: [0.0; 4], done: 0, sum: 0.0, live: None, design, hubs: vec![], beat: 0.0, speed: 0.0, heavy: 0.0, lazy: 1.0 };
         match kind { 0 => s.arm(), 1 => s.gripper(), 2 => s.canvas(points), 3 => s.boot(), 4 => s.lamp(), _ => s.drape() }
         if s.live.is_some() { (s.eased[1], s.eased[2]) = (0.0, 0.0); }
         s.show();
         s
     }
-    fn skin(&mut self, skin: Skin, mesh: &Mesh, colour: V3) {
-        let n = self.colours.len() as u32;
-        self.colours.extend(mesh.verts.iter().map(|_| colour));
-        self.weave.resize(self.colours.len(), V3::ZERO);
+    fn skin(&mut self, skin: Skin, mesh: &Mesh, color: V3) {
+        let n = self.colors.len() as u32;
+        self.colors.extend(mesh.verts.iter().map(|_| color));
+        self.weave.resize(self.colors.len(), V3::ZERO);
         self.tris.extend(mesh.tris.iter().map(|t| t.map(|i| i + n)));
         self.skins.push((skin, n as usize));
     }
-    fn part(&mut self, r: Rigid, mesh: Mesh, colour: V3) -> usize {
+    fn part(&mut self, r: Rigid, mesh: Mesh, color: V3) -> usize {
         if let Some(l) = &mut self.live { l.part(&r, &mesh); }
         let rigid = self.world.add_part(r);
-        self.skin(Skin::Part { rigid, verts: mesh.verts.clone() }, &mesh, colour);
+        self.skin(Skin::Part { rigid, verts: mesh.verts.clone() }, &mesh, color);
         rigid
     }
 
@@ -95,11 +95,11 @@ impl Scene {
         let (rod, skin) = self.world.add_rod(&hose, len, 64, Hose { bend: self.set[1] * 0.02, twist: self.set[1] * 0.02, mass_per_m: 0.18, radius: r }, place, ends, 1 << ends[0].unwrap_or(0) | 1 << ends[1].unwrap_or(0));
         self.world.damping = 1.2;
         // a painted line down the hose shows its twist
-        let n = self.colours.len();
+        let n = self.colors.len();
         self.skin(skin, &hose, RUBBER);
-        for (c, v) in self.colours[n..].iter_mut().zip(&hose.verts) { if v.y.atan2(v.x).abs() < 0.4 { *c = v3(0.95, 0.85, 0.2); } }
-        self.hose = n..self.colours.len();
-        self.black = self.colours[n..].to_vec();
+        for (c, v) in self.colors[n..].iter_mut().zip(&hose.verts) { if v.y.atan2(v.x).abs() < 0.4 { *c = v3(0.95, 0.85, 0.2); } }
+        self.hose = n..self.colors.len();
+        self.black = self.colors[n..].to_vec();
         self.rod = Some(rod);
     }
 
@@ -169,8 +169,8 @@ impl Scene {
         }
         let skin = self.world.add_chain(made, (Quat::ID, V3::Z * BOOT_AT), [Some(post), Some(lever)]);
         self.skin(skin, &mesh, RUBBER * 1.3);
-        let cut = self.colours.len() - (mesh.verts.len() - boot_mesh().verts.len());
-        for c in &mut self.colours[cut..] { *c = v3(0.62, 0.66, 0.70); }
+        let cut = self.colors.len() - (mesh.verts.len() - boot_mesh().verts.len());
+        for c in &mut self.colors[cut..] { *c = v3(0.62, 0.66, 0.70); }
     }
 
     /// A lamp arm held up by two steel springs, modeled relaxed and hooked over their pins.
@@ -212,7 +212,7 @@ impl Scene {
     /// A flat piece of fabric and the battens sewn to it: which part holds a place of the flat piece, how much fuller it is cut there,
     /// and where that place starts; the last is asked of the battens too.
     fn cloth(&mut self, flat: &Mesh, grain: V3, size: f32, fabric: usize, battens: &[Batten], held: impl Fn(V3) -> Option<usize>, fuller: impl Fn(V3) -> [f32; 3], start: impl Fn(V3, bool) -> V3) {
-        let (f, colour) = FABRICS[fabric.min(3)];
+        let (f, color) = FABRICS[fabric.min(3)];
         let (skin, mesh) = self.world.add_cloth(flat, grain, size, f, battens);
         let k = self.world.cloths.len() - 1;
         let c = &mut self.world.cloths[k];
@@ -221,8 +221,8 @@ impl Scene {
         for (t, s) in c.tris.iter().zip(&mut c.fuller) { *s = fuller(t.iter().fold(V3::ZERO, |s, i| s + c.x[*i as usize]) * (1.0 / 3.0)); }
         for (i, p) in c.x.iter_mut().enumerate() { *p = start(*p, i < n); }
         if let Some(l) = &mut self.live { let set = l.set; let laid = l.lay.cloth(&self.world.cloths[k], &by, &self.world.rigids, &set); l.laid.push(laid); for i in 0..battens.len() { l.stick(k, i); } }
-        let n = self.colours.len();
-        self.skin(skin, &mesh, colour);
+        let n = self.colors.len();
+        self.skin(skin, &mesh, color);
         for (w, p) in self.weave[n..].iter_mut().zip(&self.world.cloths[k].flat) { *w = v3(p[0], p[1], fabric as f32 + 1.0); }
         for (i, b) in battens.iter().enumerate() {
             let long = (b.to - b.from).len();
@@ -289,7 +289,7 @@ impl Scene {
         self.live = Some(l);
         self.world.add_part(floor);
         let hung = self.set[1] > 2.5;
-        let (solid, colour) = match self.set[1] as u32 {
+        let (solid, color) = match self.set[1] as u32 {
             0 => { let mut m = Mesh::lathe(&[[0.0, 0.0], [0.055, 0.0], [0.055, 0.004], [0.009, 0.010], [0.009, 0.09], [0.0, 0.09]], 48); m.add(&Mesh::rounded(V3::ZERO, 0.062, 40).moved(Quat::ID, V3::Z * 0.145)); (m, BLUE) }
             1 => (Mesh::lathe(&[[0.0, 0.0], [0.07, 0.0], [0.07, 0.004], [0.011, 0.012], [0.011, 0.17], [0.10, 0.18], [0.10, 0.19], [0.0, 0.19]], 72), DARK),
             2 => (Mesh::rounded(v3(0.075, 0.055, 0.07), 0.004, 24).moved(Quat::turn(V3::Z, 0.5), V3::Z * 0.074), ORANGE),
@@ -297,7 +297,7 @@ impl Scene {
         };
         let mut r = Rigid::driven(V3::ZERO, V3::ZERO, 0.0);
         r.collides = !hung;
-        let part = self.part(r, solid, colour);
+        let part = self.part(r, solid, color);
         let (half, z) = (0.21, if hung { 0.42 } else { 0.225 });
         let at = if hung { v3(0.0, -half, z) } else { v3(-half + 0.012, -half - 0.008, z) };
         let long = 2.0 * half;
@@ -334,7 +334,7 @@ impl Scene {
         };
         if self.rod.is_some() {
             let red = ((self.stats[1] - 0.6) / 0.6).clamp(0.0, 1.0);
-            for (c, was) in self.colours[self.hose.clone()].iter_mut().zip(&self.black) { *c = was.lerp(v3(0.85, 0.10, 0.08), red); }
+            for (c, was) in self.colors[self.hose.clone()].iter_mut().zip(&self.black) { *c = was.lerp(v3(0.85, 0.10, 0.08), red); }
         }
         self.show();
         true
@@ -508,7 +508,7 @@ fn drawn() -> Option<Design> { BOARD.with(|b| Design::read(&b.borrow())) }
     if s.kind == 1 && i == 2 { let f = s.free; s.world.rigids[f].friction = v; }
 }) }
 #[no_mangle] pub extern "C" fn count(what: u32) -> usize { with(|s| match what { 0 => s.verts.len(), 1 => s.tris.len() * 3, 2 => s.world.sizes()[2], 3 => s.world.sizes()[0], _ => s.world.sizes()[1] }) }
-#[no_mangle] pub extern "C" fn data(what: u32) -> usize { with(|s| match what { 0 => s.verts.as_ptr() as usize, 1 => s.normals.as_ptr() as usize, 2 => s.colours.as_ptr() as usize, 4 => s.weave.as_ptr() as usize, _ => s.tris.as_ptr() as usize }) }
+#[no_mangle] pub extern "C" fn data(what: u32) -> usize { with(|s| match what { 0 => s.verts.as_ptr() as usize, 1 => s.normals.as_ptr() as usize, 2 => s.colors.as_ptr() as usize, 4 => s.weave.as_ptr() as usize, _ => s.tris.as_ptr() as usize }) }
 #[no_mangle] pub extern "C" fn stat(i: usize) -> f32 { with(|s| s.stats[i]) }
 #[no_mangle] pub extern "C" fn down(x: f32, y: f32, z: f32) { with(|s| s.world.gravity = v3(x, y, z) * 9.81) }
 #[no_mangle] pub extern "C" fn grab(v: usize) -> u32 { with(|s| {
