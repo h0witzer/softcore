@@ -238,7 +238,7 @@ Checked on 2026-12-29, all on the card:
 | Strip hanging over an edge, bending stiffness | silk, cotton and canvas 13 to 18 % below the value put in, with coarse and finer grids alike |
 | Hung curtain, 600 mm long | 1.6 mm longer; 0.9 % at most while it falls |
 | Drape test, share of the ring still covered | silk 39 %, cotton 51 %, canvas 84 % |
-| Motion after a second, against an exact solution | silk 11 mm off typically and 23 at worst, canvas 15 and 27, a batten 3 and 7 |
+| Half a second of swinging, against an exact solution, at the page's 1,200 steps a second | silk 15 mm off typically and 35 at worst, canvas 32 and 44, a batten 10 and 21; at 1,500 steps 11 and 23, 15 and 27, 3 and 7 |
 | 4 fabrics on a ball, a table and a block, hung, in wind; wings to 2.5 beats a second and 6 m/s | nothing crossed |
 
 A cloth's motion is therefore believable and not exact, which is what this feature promises.
@@ -416,7 +416,7 @@ them soft comes after 7.
   past about 60°, and trembles a little there.
 - A spring pulled hard over a round bar trembles by less than 0.1 mm.
 - Pulled hard, cloth plays a little slower than real time (see Speed).
-- Stiff threads are the network's weak spot: very stiff silk ends up 12 cm from the exact motion after a second.
+- Stiff threads are the network's weak spot: very stiff silk swings 9 to 12 cm away from the exact motion within half a second.
 - Yanked about, the gripper can throw away the part it holds.
 - Cloth does not touch other soft parts yet.
 - Very stiff rubber is untested in the cage. The gripper is tested from 0.4 to 1.2 MPa, about Shore A 10 to 30.
