@@ -18,7 +18,7 @@ struct Sizes {
     stiff: f32, reach: f32, gamma: f32, slip: f32,
     cell: f32, half_edge: f32, max_log: f32, far: f32,
     wind: vec4f, down: vec4f,                                             // gravity, m/s²; heavy is how much
-    block: f32, corners: u32,
+    block: f32, corners: u32, loss: f32,
 }
 @group(0) @binding(0) var<uniform> u: Sizes;
 @group(0) @binding(1) var<storage, read_write> s: array<vec4f>;          // everything that moves
@@ -88,6 +88,7 @@ fn triangle(i: u32) {
     put(3u * i, air - g1 - g2); put(3u * i + 1u, air + g1); put(3u * i + 2u, air + g2);
 }
 fn turned(n: vec3f, l: f32, g: vec3f) -> vec3f { return (g - n * dot(n, g)) / l; }
+fn angle(x0: vec3f, x1: vec3f, x2: vec3f, x3: vec3f) -> f32 { let a = cross(x2 - x0, x3 - x0); let b = cross(x3 - x1, x2 - x1); return atan2(dot(x3 - x2, cross(a, b)) / max(length(x3 - x2), 1e-9), dot(a, b)); }
 fn hinge(i: u32) {
     let k = u.t_hinge + 4u * i; let c0 = 3u * u.tris + 4u * i;
     let x0 = cand(t[k]); let x1 = cand(t[k + 1u]); let x2 = cand(t[k + 2u]); let x3 = cand(t[k + 3u]); let wt = m[u.m_hinge + i / 4u][i % 4u];
@@ -95,7 +96,9 @@ fn hinge(i: u32) {
     let al = length(fi); let bl = length(se); let el = length(e);
     if (al < 1e-9 || bl < 1e-9 || el < 1e-6) { for (var j = 0u; j < 4u; j++) { put(c0 + j, vec3f(0.0)); } return; }
     let n1 = fi / al; let n2 = se / bl; let tg = e / el; let cr = cross(n1, n2); let co = dot(n1, n2); let si = dot(tg, cr);
-    let sc = wt * atan2(si, co) / (co * co + si * si); let dc = -si * sc; let ds = co * sc;
+    let now = atan2(si, co); var pull = now;
+    if (u.loss > 0.0) { pull += u.loss / u.dt * (now - angle(s[at(X0, t[k])].xyz, s[at(X0, t[k + 1u])].xyz, s[at(X0, t[k + 2u])].xyz, s[at(X0, t[k + 3u])].xyz)); }      // what is lost inside the fabric as it bends
+    let sc = wt * pull / (co * co + si * si); let dc = -si * sc; let ds = co * sc;
     let g1 = turned(n1, al, dc * n2 + ds * cross(n2, tg)); let g2 = turned(n2, bl, dc * n1 + ds * cross(tg, n1)); let ge = turned(tg, el, ds * cr);
     let ga = cross(b1, g1); let gb = cross(g1, a1); let gc = cross(d1, g2); let gd = cross(g2, c1);
     put(c0, -ga - gb); put(c0 + 1u, -gc - gd); put(c0 + 2u, ga + gd - ge); put(c0 + 3u, gb + gc + ge);

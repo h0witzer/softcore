@@ -24,7 +24,7 @@ pub struct Live {
 }
 impl Live {
     pub fn new(size: f32, keep: f32, near: f32) -> Live {
-        Live { lay: Lay::default(), laid: vec![], set: Settings { rate: RATE, most: STEPS, near, reach: 0.45 * size, keep, ..Settings::default() }, card: None, sticks: vec![], hand: None, was: vec![], back: vec![], said: vec![], kept: vec![], air: V3::ZERO, fastest: 0.0, counts: [0; 3] }
+        Live { lay: Lay::default(), laid: vec![], set: Settings { rate: RATE, most: STEPS, near, reach: 0.45 * size, keep, loss: 0.01, ..Settings::default() }, card: None, sticks: vec![], hand: None, was: vec![], back: vec![], said: vec![], kept: vec![], air: V3::ZERO, fastest: 0.0, counts: [0; 3] }
     }
     /// Lays everything out for a card. Gives a list of numbers: for every buffer its size, where its start lies in memory and
     /// how long that is; the same two for the shader and for the names of its entry points; how much to read back of the

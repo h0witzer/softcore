@@ -32,6 +32,7 @@ impl Scene {
     pub fn cloth(&mut self, c: &Cloth, battens: &[Batten], held: impl Fn(V3) -> Option<usize>, rigids: &[Rigid], set: &Settings) -> Laid {
         let (first, n, f) = (self.x.len() as u32, c.fabric_points, c.fabric); let size = 0.5 * (c.step[0] + c.step[1]); let most = set.threads(f.weight, size); let pull = f.pull.map(|k| k.min(most * k / f.pull[0].max(f.pull[1])));
         self.x.extend(c.x[..n].iter().map(|v| p(*v))); self.mass.resize(first as usize + n, 0.0); self.rub.resize(first as usize + n, f.friction);
+        let by: Vec<Option<usize>> = c.x[..n].iter().map(|p| held(*p)).collect();
         let flat = |i: u32| c.flat[i as usize]; let mut sides = std::collections::BTreeMap::<[u32; 2], Vec<(u32, f32)>>::new();
         for t in &c.tris {
             let (a, b, d) = (flat(t[0]), flat(t[1]), flat(t[2])); let (e, g) = ([b[0] - a[0], b[1] - a[1]], [d[0] - a[0], d[1] - a[1]]); let twice = e[0] * g[1] - e[1] * g[0]; if twice.abs() < 1e-12 { continue; }
@@ -39,25 +40,28 @@ impl Scene {
             let inv = [g[1] / twice, -e[1] / twice, -g[0] / twice, e[0] / twice]; let area = 0.5 * twice.abs(); let at = t.map(|i| i + first);
             self.tris.push(Tri { at, rest: inv, area, shear: f.shear, bulk: 2.0 * f.shear, warp: [inv[0], inv[1]], weft: [inv[2], inv[3]], pull }); self.faces.push(at);
             for i in at { self.mass[i as usize] += area * f.weight / 3.0; }
-            for k in 0..3 { let (i, j, o) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]); sides.entry([i.min(j), i.max(j)]).or_default().push((o, area)); }
+            let fast = by[t[0] as usize].is_some() && t.iter().all(|i| by[*i as usize] == by[t[0] as usize]);      // a part holds all of it, so it does not bend
+            for k in 0..3 { let (i, j, o) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]); sides.entry([i.min(j), i.max(j)]).or_default().push((o, if fast { 0.0 } else { area })); }
         }
         for (e, o) in &sides {
             self.joined.push(e.map(|i| i + first));
             if let [(o1, a1), (o2, a2)] = o[..] {
+                if a1 + a2 == 0.0 { continue; }
                 let (a, b) = (flat(e[0]), flat(e[1])); let d = [b[0] - a[0], b[1] - a[1]]; let l2 = d[0] * d[0] + d[1] * d[1];
                 // it bends across the edge
                 let bend = (f.bend[0] * d[1] * d[1] + f.bend[1] * d[0] * d[0]) / l2; self.hinges.push(Hinge { at: [o1 + first, o2 + first, e[0] + first, e[1] + first], stiff: HINGE * bend * l2 / (a1 + a2) });
             }
         }
         let hold = |s: &mut Scene, i: u32, r: usize| { let l = up_local(&rigids[r], down(s.x[i as usize])); s.held.push((i, r as u32, l)); };
-        for i in 0..n { if let Some(r) = held(c.x[i]) { hold(self, first + i as u32, r); } }
+        for i in 0..n { if let Some(r) = by[i] { hold(self, first + i as u32, r); } }
         let mut laid = Laid { cloth: first..first + n as u32, battens: vec![] };
         for b in battens {
             let (from, to) = (p(b.from), p(b.to)); let long = len(from, to); let at = |s: f32| -> P { std::array::from_fn(|k| from[k] + (to[k] - from[k]) * s / long) };
             let hold_for = b.clamp.map_or(0.0, |c| c.1.max(0.01)); let k = ((long - hold_for) / LINK).round().max(3.0) as usize; let mut s: Vec<f32> = (0..=k).map(|i| hold_for + (long - hold_for) * i as f32 / k as f32).collect(); if b.clamp.is_some() { s.insert(0, 0.0); }
             let own = self.x.len() as u32; let m = s.len(); let line = b.wide * b.thick * b.density; let ei = b.young * b.wide * b.thick.powi(3) / 12.0;
             for (i, v) in s.iter().enumerate() { self.x.push(at(*v)); self.rub.push(0.4); let half = |j: usize| 0.5 * (s[j + 1] - s[j]); self.mass.push(line * (if i > 0 { half(i - 1) } else { 0.0 } + if i + 1 < m { half(i) } else { 0.0 })); }
-            for i in 0..m - 1 { let l = s[i + 1] - s[i]; let next = if i + 2 < m { s[i + 2] - s[i + 1] } else { l }; self.links.push(Link { at: [own + i as u32, own + i as u32 + 1, if i + 2 < m { own + i as u32 + 2 } else { NONE }], long: [l, next], bend: ei, pull: 2.0e3 }); self.joined.push([own + i as u32, own + i as u32 + 1]); }
+            for i in 0..m - 1 { let l = s[i + 1] - s[i]; let next = if i + 2 < m { s[i + 2] - s[i + 1] } else { l }; let ei = if i == 0 && b.clamp.is_some() { ei * (l + next) / next } else { ei };      // the clamped link does not bend
+                self.links.push(Link { at: [own + i as u32, own + i as u32 + 1, if i + 2 < m { own + i as u32 + 2 } else { NONE }], long: [l, next], bend: ei, pull: 2.0e3 }); self.joined.push([own + i as u32, own + i as u32 + 1]); }
             if let Some((r, _)) = b.clamp { hold(self, own, r); hold(self, own + 1, r); }
             // stitches along it, a little closer than the cloth's points
             let count = (long / (0.7 * size)).ceil() as usize;

@@ -70,6 +70,8 @@ pub struct Settings {
     pub down: P,
     /// How much of its speed a thing keeps for a second.
     pub keep: f32,
+    /// How much a sheet resists bending faster, as the time, s, over which that is as much as its stiffness; 0 for none.
+    pub loss: f32,
     /// Contact: how near is touching (m), how stiff (N/m), how far to look (m).
     pub near: f32, pub stiff: f32, pub reach: f32,
     pub layers: bool,
@@ -78,4 +80,4 @@ pub struct Settings {
     /// The most steps in one call.
     pub most: u32,
 }
-impl Default for Settings { fn default() -> Self { Settings { rate: 1500.0, passes: 3, down: [0.0, -9.81, 0.0], keep: 1.0, near: 0.002, stiff: 1000.0, reach: 0.003, layers: true, wind: [0.0; 3], air: 0.75, most: 50 } } }
+impl Default for Settings { fn default() -> Self { Settings { rate: 1500.0, passes: 3, down: [0.0, -9.81, 0.0], keep: 1.0, loss: 0.0, near: 0.002, stiff: 1000.0, reach: 0.003, layers: true, wind: [0.0; 3], air: 0.75, most: 50 } } }

@@ -12,7 +12,7 @@ fn main() {
         let battens: Vec<Batten> = fingers.iter().map(|&(a, long, wide, thick)| Batten { from: root, to: root + way(a) * long, wide, thick, young: ASH.0, density: ASH.1, clamp: Some((hub, 0.03)) }).collect(); let mut m = Mesh::default();
         for (f, g) in fingers.iter().zip(&fingers[1..]) { for k in 0..=12 { if k == 0 && !m.verts.is_empty() { continue; } let t = k as f32 / 12.0; let edge = (way(f.0) * f.1).lerp(way(g.0) * g.1, t) * (1.0 - 0.42 * t * (1.0 - t)); m.verts.extend([root + edge.unit() * 0.022, root + edge]); } }
         for k in 0..m.verts.len() as u32 / 2 - 1 { let a = 2 * k; m.tris.extend([[a, a + 1, a + 3], [a, a + 3, a + 2]]); }
-        let c = Cloth::new(&m, V3::Y, size, Fabric::CANVAS, &[], |_| None, &[]); laid.push(s.cloth(&c, &battens, |p| ((p - root).len() < 0.027).then_some(hub), &rigids, &set));
+        let c = Cloth::new(&m, V3::Y, size, Fabric::CANVAS, &[]); laid.push(s.cloth(&c, &battens, |p| ((p - root).len() < 0.027).then_some(hub), &rigids, &set));
     }
     let (d, q) = open(); let net = if a[1] == "-" { NET.to_vec() } else { std::fs::read(&a[1]).unwrap() }; let mut g = Solver::new(&d, &q, &s, &net, set); let mut out: Vec<f32> = s.x.iter().flatten().copied().collect(); let mut times = vec![]; let (mut lost, mut top) = (0u64, [0u32; 2]);
     let turn = |k: usize, t: f32| { let e = (t / 1.0).min(1.0); let e = e * e * (3.0 - 2.0 * e); let a = e * (swing * (std::f32::consts::TAU * beat * t).sin() + 0.08); let mut r = rigids[k].clone(); r.q = Quat::turn(V3::X, if k == 0 { a } else { -a }); pose(&r) };

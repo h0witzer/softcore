@@ -22,7 +22,7 @@ struct Sizes {
     t_tri: u32, t_hinge: u32, t_rod: u32, t_sewn: u32, t_tet: u32, t_at: u32, t_corner: u32, t_near: u32, t_link: u32, t_chunk: u32, t_slice: u32, t_comp: u32,
     t_edge: u32, t_face: u32, t_pin: u32, t_surface: u32, m_tri: u32, m_hinge: u32, m_rod: u32, m_sewn: u32, m_tet: u32, m_vert: u32, m_pin: u32, m_pose: u32,
     m_part: u32, m_node: u32, m_skin: u32, m_comp: u32, parts: u32, table: u32, cap_vt: u32, cap_ee: u32,
-    dt: f32, damp: f32, heavy: f32, radius: f32, stiff: f32, reach: f32, gamma: f32, slip: f32, cell: f32, half_edge: f32, max_log: f32, far: f32, wind: [f32; 4], down: [f32; 4], block: f32, corners: u32, _rest: [f32; 2],
+    dt: f32, damp: f32, heavy: f32, radius: f32, stiff: f32, reach: f32, gamma: f32, slip: f32, cell: f32, half_edge: f32, max_log: f32, far: f32, wind: [f32; 4], down: [f32; 4], block: f32, corners: u32, loss: f32, _rest: f32,
 }
 
 /// The shader's entry points.
@@ -48,7 +48,7 @@ pub struct Card {
     /// Where each point of the scene lies on the card; after them come the sharp places of the parts.
     place: Vec<u32>, soft: usize,
     /// Which part holds each point, and where on it; whether that changed since it was last written.
-    pin: Vec<u32>, on: Vec<[f32; 4]>, new_pins: bool,
+    pin: Vec<u32>, on: Vec<[f32; 4]>, new_pins: bool, fresh: bool,
     /// How many pairs there were last, points on faces and edges on edges.
     pairs: [u32; 2],
 }
@@ -129,7 +129,7 @@ impl Card {
         z.m_part = m.len() as u32; parts::lay(&scene.parts, &mut m, &mut z.m_node, &mut z.m_skin); z.m_pose = m.len() as u32; m.resize(m.len() + 2 * (set.most as usize + 1) * scene.parts.len().max(1), [0.0; 4]);
 
         z.table = (3 * n as u32).next_power_of_two().clamp(256, 32768); z.cap_vt = 24 * n as u32; z.cap_ee = 48 * n as u32;
-        z.dt = 1.0 / set.rate; z.damp = set.keep.powf(z.dt); z.radius = set.near; z.stiff = set.stiff; z.reach = set.reach; z.gamma = 0.85; z.slip = 0.01; z.half_edge = 0.6 * length; z.cell = (length + set.reach).max(1e-5);
+        z.dt = 1.0 / set.rate; z.damp = set.keep.powf(z.dt); z.loss = set.loss; z.radius = set.near; z.stiff = set.stiff; z.reach = set.reach; z.gamma = 0.85; z.slip = 0.01; z.half_edge = 0.6 * length; z.cell = (length + set.reach).max(1e-5);
         z.max_log = if set.layers { (0.5 * z.gamma * set.reach).ln() } else { 5.0 }; z.far = 0.05; z.corners = corner; z.block = 6.0 * length.max(0.004);
 
         let vec4s = 16 * n + 2 * z.comps as usize + z.slices as usize + 24 * z.chunks as usize + corner as usize + skin.len() + 2 * edges.len(); let mut s = vec![[0.0f32; 4]; vec4s];
@@ -137,7 +137,7 @@ impl Card {
         let code = format!("{}const ROWS = {rows_}u;\nconst B = {at_once}u;\nconst T = {threads}u;\n{}", if half { "enable f16;\nalias H = f16;\n" } else { "alias H = f32;\n" }, each(include_str!("nedo.wgsl"), at_once));
         let full = |b: Vec<u8>| (b.len(), b); let empty = |n: usize| (n, vec![]); let bytes = |v: &[[f32; 4]]| bytemuck::cast_slice(v).to_vec();
         let start = vec![full(bytemuck::bytes_of(&z).to_vec()), full(bytes(&s)), full(bytemuck::cast_slice(&t).to_vec()), full(bytes(&m)), full(net), empty(16 * (z.cap_vt + z.cap_ee) as usize), empty(4 * (8 + 4 * n + 2 * z.table as usize + 256 + 4 * 4096)), empty(48 * n * size)];
-        Card { shader: code, start, set, elements: z.tris + z.hinges + z.rods + z.sewn + z.tets, z, place, soft, pin, on, new_pins: false, pairs: [0; 2] }
+        Card { shader: code, start, set, elements: z.tris + z.hinges + z.rods + z.sewn + z.tets, z, place, soft, pin, on, new_pins: false, fresh: true, pairs: [0; 2] }
     }
 
     /// Holds a point of the scene at a place on a part from the next run on, or lets it go.
@@ -152,6 +152,10 @@ impl Card {
         let mut p = vec![]; for k in 0..=steps { for q in 0..z.parts as usize { let (r, x) = pose(k, q); p.push(r); p.push(four(&x)); } }
         let mut out = vec![Write { buffer: 0, at: 0, bytes: bytemuck::bytes_of(z).to_vec() }, Write { buffer: 6, at: 0, bytes: vec![0; 24] }];
         if !p.is_empty() { out.push(Write { buffer: 3, at: 16 * z.m_pose as u64, bytes: bytemuck::cast_slice(&p).to_vec() }); }
+        // the points of the parts themselves start where their parts are
+        if std::mem::take(&mut self.fresh) && self.soft < self.pin.len() {
+            let at: Vec<[f32; 4]> = (self.soft..self.pin.len()).map(|k| { let (r, x) = pose(0, self.pin[k] as usize); let l = self.on[k]; four(&parts::add(parts::turn(r, [l[0], l[1], l[2]]), x)) }).collect(); out.push(Write { buffer: 1, at: 16 * self.soft as u64, bytes: bytemuck::cast_slice(&at).to_vec() });
+        }
         if std::mem::take(&mut self.new_pins) { out.push(Write { buffer: 2, at: 4 * z.t_pin as u64, bytes: bytemuck::cast_slice(&self.pin).to_vec() }); out.push(Write { buffer: 3, at: 16 * z.m_pin as u64, bytes: bytemuck::cast_slice(&self.on).to_vec() }); }
         out
     }

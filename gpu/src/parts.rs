@@ -33,10 +33,11 @@ impl Part {
 }
 
 fn sub(a: P, b: P) -> P { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
-fn add(a: P, b: P) -> P { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
+pub(crate) fn add(a: P, b: P) -> P { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
 fn mul(a: P, k: f32) -> P { a.map(|x| x * k) }
 fn cross(a: P, b: P) -> P { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
 fn dot(a: P, b: P) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+pub(crate) fn turn(q: [f32; 4], a: P) -> P { let v = [q[0], q[1], q[2]]; add(a, mul(cross(v, add(cross(v, a), mul(a, q[3]))), 2.0)) }
 fn unit(a: P) -> P { let l = dot(a, a).sqrt(); if l > 1e-20 { mul(a, 1.0 / l) } else { a } }
 fn w(a: P, k: f32) -> [f32; 4] { [a[0], a[1], a[2], k] }
 

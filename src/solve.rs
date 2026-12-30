@@ -106,7 +106,7 @@ pub struct Rod { pub x0: usize, pub s0: usize, pub n: usize, pub len: f32 }
 
 #[derive(Default)]
 pub struct World {
-    pub gravity: V3, pub wind: V3,
+    pub gravity: V3,
     /// Speed lost a second, as a rate.
     pub damping: f32,
     pub x: Vec<V3>, was: Vec<V3>, pub v: Vec<V3>, pub w: Vec<f32>,
@@ -121,8 +121,6 @@ pub struct World {
     pins: Vec<(u32, usize, V3)>, clamps: Vec<(u32, usize, Quat)>,
     /// A point pulled towards a target (the pointer).
     pub grab: Option<(Grip, V3)>,
-    /// The air's force on the cloth in the last step, N.
-    pub air_force: V3,
     /// How hard soft bodies press on each part in the last step, N.
     pub pressed: Vec<f32>,
 }
@@ -176,8 +174,8 @@ impl World {
     /// A thin sheet: `flat` is the flat piece in place, `grain` which way its warp runs, `size` the
     /// spacing of its grid. `held` says which part holds a point of it. The mesh to show comes back
     /// with it: the grid, cut to the piece's outline.
-    pub fn add_cloth(&mut self, flat: &Mesh, grain: V3, size: f32, fabric: Fabric, battens: &[Batten], held: impl Fn(V3) -> Option<usize>) -> (Skin, Mesh) {
-        let c = Cloth::new(flat, grain, size, fabric, battens, held, &self.rigids);
+    pub fn add_cloth(&mut self, flat: &Mesh, grain: V3, size: f32, fabric: Fabric, battens: &[Batten]) -> (Skin, Mesh) {
+        let c = Cloth::new(flat, grain, size, fabric, battens);
         let mesh = Mesh { verts: c.x[..c.fabric_points].to_vec(), tris: c.tris.clone() };
         self.cloths.push(c);
         (Skin::Cloth { cloth: self.cloths.len() - 1 }, mesh)
@@ -281,11 +279,6 @@ impl World {
             let grab = self.grab.and_then(|(g, to)| match g { Grip::Chain { chain, vert } if chain == i => Some((vert, to)), _ => None });
             c.step(h as f64, self.gravity, keep as f64, &self.rigids, grab);
         }
-        for (i, c) in self.cloths.iter_mut().enumerate() {
-            match self.grab { Some((Grip::Cloth { cloth, vert }, to)) if cloth == i => c.grab(vert, to), _ => c.let_go() }
-            c.step(h, self.gravity, self.wind, keep, &self.rigids);
-        }
-        self.air_force = self.cloths.iter().fold(V3::ZERO, |a, c| a + c.air);
         for i in 0..self.x.len() {
             self.was[i] = self.x[i];
             if self.w[i] > 0.0 { self.v[i] = (self.v[i] + self.gravity * h) * keep; self.x[i] += self.v[i] * h; }

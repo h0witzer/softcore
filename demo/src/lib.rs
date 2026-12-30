@@ -200,7 +200,7 @@ impl Scene {
     /// A flat piece of fabric and the battens sewn to it.
     fn cloth(&mut self, flat: &Mesh, grain: V3, size: f32, fabric: usize, battens: &[Batten], held: impl Fn(V3) -> Option<usize>, start: impl Fn(V3) -> V3) {
         let (f, colour) = FABRICS[fabric.min(3)];
-        let (skin, mesh) = self.world.add_cloth(flat, grain, size, f, battens, &held);
+        let (skin, mesh) = self.world.add_cloth(flat, grain, size, f, battens);
         let k = self.world.cloths.len() - 1;
         for p in &mut self.world.cloths[k].x { *p = start(*p); }
         if let Some(l) = &mut self.live { let set = l.set; let laid = l.lay.cloth(&self.world.cloths[k], battens, held, &self.world.rigids, &set); l.laid.push(laid); for i in 0..battens.len() { l.stick(k, i); } }
