@@ -28,6 +28,25 @@ impl Mesh {
         m
     }
     pub fn cuboid(half: V3) -> Mesh { Mesh::prism([[-half.x, -half.z], [half.x, -half.z], [half.x, half.z], [-half.x, half.z]], -half.y, half.y) }
+    /// A flat piece from its outline, which may go in and out but not cross itself; it faces the side from which the outline runs
+    /// against the clock.
+    pub fn sheet(ring: &[V3]) -> Mesh {
+        let up = (0..ring.len()).fold(V3::ZERO, |n, i| n + ring[i].cross(ring[(i + 1) % ring.len()]));
+        let turn = |a: u32, b: u32, c: u32| (ring[b as usize] - ring[a as usize]).cross(ring[c as usize] - ring[a as usize]).dot(up);
+        let (mut left, mut tris): (Vec<u32>, _) = ((0..ring.len() as u32).collect(), vec![]);
+        while left.len() > 2 {
+            // the corner that sticks out the most sharply filled with nothing in it goes first
+            let n = left.len();
+            let ear = (0..n).filter(|&i| {
+                let [a, b, c] = [left[(i + n - 1) % n], left[i], left[(i + 1) % n]];
+                turn(a, b, c) > 0.0 && !left.iter().any(|&p| p != a && p != b && p != c && turn(a, b, p) >= 0.0 && turn(b, c, p) >= 0.0 && turn(c, a, p) >= 0.0)
+            }).max_by(|&i, &j| { let fat = |i: usize| { let [a, b, c] = [left[(i + n - 1) % n], left[i], left[(i + 1) % n]].map(|k| ring[k as usize]); (b - a).unit().cross((c - b).unit()).len() }; fat(i).total_cmp(&fat(j)) });
+            let i = ear.unwrap_or(0);
+            if ear.is_some() { tris.push([left[(i + n - 1) % n], left[i], left[(i + 1) % n]]); }
+            left.remove(i);
+        }
+        Mesh { verts: ring.to_vec(), tris }
+    }
     /// A profile of (radius, z) points turned about Z, its corners sharp.
     pub fn lathe(profile: &[[f32; 2]], sides: usize) -> Mesh {
         let mut m = Mesh::default();

@@ -21,6 +21,7 @@
 #![forbid(unsafe_code)]
 mod chain;
 pub mod cloth;
+mod cut;
 pub mod fine;
 pub mod math;
 pub mod mesh;

@@ -1,6 +1,6 @@
 //! Handles the page's cloth the way people do, and worse: rough <which cases, by a piece of their name>. For each case it says
 //! how far any thread was stretched, how fast any point went, and how far out any point got.
-use softcore::{v3, V3};
+use softcore::{cloth, v3, V3};
 use softcore_demo::{live, Scene};
 use softcore_gpu::*;
 
@@ -39,7 +39,7 @@ fn run(name: &str, kind: u32, set: [f32; 4], seconds: f32, pulls: &[Pull], turns
         let quick = x.iter().zip(&was).map(|(a, b)| (v(*a) - v(*b)).len() * 60.0).fold(0.0, f32::max); let edge = x.iter().map(|p| v(*p).len()).fold(0.0, f32::max);
         if x.iter().flatten().any(|v| !v.is_finite()) { wrong.get_or_insert(t); break; }
         if b > stretch.1 { stretch.1 = b; } if a > stretch.0 { stretch.0 = a; } if quick > fast.0 { fast = (quick, t); } out = out.max(edge); if t > seconds - 0.5 { late = late.max(quick); }
-        was = x.clone(); if f % 6 == 0 { trace.push(format!("{:.1}/{:.0}", quick, b * 100.0)); } s.took_from(x); if f % 10 == 0 { cross = cross.max(s.world.cloths.iter().map(|c| c.crossings()).sum::<usize>()); }
+        was = x.clone(); if f % 6 == 0 { trace.push(format!("{:.1}/{:.0}", quick, b * 100.0)); } s.took_from(x); if f % 10 == 0 { cross = cross.max({ let (mut x, mut t) = (vec![], vec![]); for c in &s.world.cloths { let n = x.len() as u32; x.extend(&c.x[..c.fabric_points]); t.extend(c.tris.iter().map(|t| t.map(|i| i + n))); } cloth::crossed(&x, &t).len() }); }
     }
     println!("{name:34} stretch 99 % {:5.1} % worst {:6.1} %  fastest {:6.1} m/s at {:4.1} s  at the end {:5.2}  out to {:5.2} m  crossed {cross:4} stopped {} lost {}{}", stretch.0 * 100.0, stretch.1 * 100.0, fast.0, fast.1, late, out, lost & 65535, lost >> 16, wrong.map_or(String::new(), |t| format!("  BROKE at {t:.2} s")));
     if std::env::var("TRACE").is_ok() { println!("   speed/stretch each 0.1 s: {}", trace.join(" ")); }

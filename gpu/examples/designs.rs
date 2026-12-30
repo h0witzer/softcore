@@ -1,0 +1,37 @@
+//! Flies designs from the board on the card, without the page: designs samples [which], designs random <how many> [from which], or
+//! designs numbers <the list of numbers the page writes, with commas>... For each it
+//! says how far any thread stretched, how fast any point went, what crossed, how long a frame takes and what it lifts of its weight.
+use softcore::V3;
+use softcore_demo::{design::*, live, Scene};
+use softcore_gpu::*;
+
+/// How many triangles pass through one another, those of different pieces too.
+fn crossed(s: &Scene) -> usize { let (mut x, mut t) = (vec![], vec![]); for c in &s.world.cloths { let n = x.len() as u32; x.extend(&c.x[..c.fabric_points]); t.extend(c.tris.iter().map(|t| t.map(|i| i + n))); } softcore::cloth::crossed(&x, &t).len() }
+fn main() {
+    let a: Vec<String> = std::env::args().collect(); let (d, q) = open();
+    let all: Vec<(String, Design)> = if a.get(1).is_some_and(|s| s == "random") {
+        let from: u64 = a.get(3).map_or(0, |v| v.parse().unwrap()); (from..from + a[2].parse::<u64>().unwrap()).map(|i| (format!("random {i}"), Design::random(&mut Dice::new(i)))).collect()
+    } else if a.get(1).is_some_and(|s| s == "numbers") { a[2..].iter().enumerate().map(|(i, l)| { let v: Vec<f32> = l.split(',').map(|v| v.trim().parse().unwrap()).collect(); (format!("given {i}"), Design::read(&v).expect("a design")) }).filter(|(n, d)| { let t = d.trouble(); if t > 0 { println!("{n}: trouble {t}"); } t == 0 }).collect()
+    } else { ["wings", "screw", "mill", "jellyfish", "sail", "feathers", "blank"].iter().enumerate().map(|(i, n)| (n.to_string(), Design::sample(i))).filter(|(n, _)| a.get(2).is_none_or(|w| w == n)).collect() };
+    let v = |p: P| { let p = down(p); softcore::v3(p[0], p[1], p[2]) }; let trace = std::env::var("TRACE").is_ok(); let layers = std::env::var("LAYERS").is_err(); let seconds = std::env::var("SECONDS_").map_or(4.0f32, |v| v.parse().unwrap());
+    for (name, design) in all {
+        if std::env::var("SHOW").is_ok() { println!("{design:?}"); }
+        let what = format!("{:?} {:?}, {} battens, {} holds, {:.2} m", design.copies, design.motion, design.strips.len(), design.holds.len(), design.reach()); let began = std::time::Instant::now(); let mut s = Scene::of(design, std::env::var("POINTS").map_or(softcore_demo::POINTS, |v| v.parse().unwrap())); let built = began.elapsed().as_secs_f64() * 1e3; let l = s.live.as_ref().unwrap(); let (lay, given) = (l.lay.clone(), l.set); let given = Settings { layers, ..given }; let mut g = Solver::new(&d, &q, &lay, NET, given);
+        // lengths of the threads as they are cut
+        let mut edges = vec![]; for (l, c) in s.live.as_ref().unwrap().laid.iter().zip(&s.world.cloths) { for (t, f) in c.tris.iter().zip(&c.fuller) { for k in 0..3 { let (a, b) = (t[k], t[(k + 1) % 3]); let (p, q) = (c.flat[a as usize], c.flat[b as usize]); let e = [p[0] - q[0], p[1] - q[1]]; let long = (f[0] * e[0] + f[1] * e[1]).hypot(f[1] * e[0] + f[2] * e[1]); if long > 0.3 * c.step[0] { edges.push((l.cloth.start + a, l.cloth.start + b, long)); } } } }
+        // the pieces of the grid lie side by side and make up the whole piece
+        let laid: f32 = s.world.cloths.iter().map(|c| c.tris.iter().map(|t| { let [a, b, d] = t.map(|i| c.flat[i as usize]); 0.5 * ((b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0])) }).sum::<f32>()).sum(); let off = 100.0 * (laid / (s.design.area() * s.design.count() as f32) - 1.0); if off.abs() > 1.0 { println!("{name}: laid out {off:+.1} % off its area"); }
+        let v_ = v; let mut shown = 0; if std::env::var("FIRST").is_ok() { let l = &s.live.as_ref().unwrap().laid[0]; let mut light: Vec<(f32, u32)> = l.cloth.clone().map(|i| (lay.mass[i as usize] * 1e6, i)).collect(); light.sort_by(|a, b| a.0.total_cmp(&b.0)); println!("  lightest {:?}, middle {:.1} mg, battens {:?}", &light[..4], light[light.len() / 2].0, l.battens.iter().map(|b| b.clone().map(|i| (lay.mass[i as usize] * 1e6).round()).collect::<Vec<_>>()).collect::<Vec<_>>()); }
+        let mut was = lay.x.clone(); let (mut stretch, mut fast, mut cross, mut lost, mut out, mut late) = ((0.0f32, 0.0f32), 0.0f32, 0, 0u32, 0.0f32, 0.0f32); let mut times = vec![]; let mut broke = String::new(); let frames = (seconds * 60.0) as usize; 
+        for f in 0..frames {
+            let (w, pose) = s.ahead(); g.card.set = Settings { layers, ..w }; let t = std::time::Instant::now(); g.run(live::STEPS, |k, p| pose[k as usize][p]); let (x, c) = g.read(); times.push(t.elapsed().as_secs_f64() * 1e3); lost += c[2];
+            if x.iter().flatten().any(|v| !v.is_finite()) { broke = format!("  BROKE at {:.2} s", f as f32 / 60.0); break; }
+            let mut far: Vec<f32> = edges.iter().map(|(a, b, long)| (v(x[*a as usize]) - v(x[*b as usize])).len() / long - 1.0).collect(); far.sort_by(f32::total_cmp); stretch = (stretch.0.max(far[far.len() * 99 / 100]), stretch.1.max(far[far.len() - 1]));
+            let quick = x.iter().zip(&was).map(|(a, b)| (v(*a) - v(*b)).len() * 60.0).fold(0.0, f32::max); fast = fast.max(quick); if f + 30 > frames { late = late.max(quick); } out = x.iter().map(|p| (v(*p) - V3::Z * s.design.high()).len()).fold(out, f32::max);
+            if let Ok(v) = std::env::var("FIRST") { let over: f32 = v.parse().unwrap(); let e = edges.iter().map(|e| ((v_(x[e.0 as usize]) - v_(x[e.1 as usize])).len() / e.2 - 1.0, e)).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap(); if e.0 > over && shown < 6 { shown += 1; let c = &s.world.cloths[0]; let at = |i: u32| c.flat.get(i as usize).map(|p| format!("{:.0} {:.0}", p[0] * 1e3, p[1] * 1e3)).unwrap_or_default(); println!("  {:.3}s stretch {:.0}% points {} ({}) {} ({}) long {:.1} mm, masses {:.1} {:.1} mg, speeds {:.1} {:.1}, fastest {quick:.1}", f as f32 / 60.0, e.0 * 100.0, e.1.0, at(e.1.0), e.1.1, at(e.1.1), e.1.2 * 1e3, lay.mass[e.1.0 as usize] * 1e6, lay.mass[e.1.1 as usize] * 1e6, (v_(x[e.1.0 as usize]) - v_(was[e.1.0 as usize])).len() * 60.0, (v_(x[e.1.1 as usize]) - v_(was[e.1.1 as usize])).len() * 60.0); } }
+            if trace && f % 5 == 4 { let i = (0..x.len()).max_by(|a, b| { let d = |i: usize| (v(x[i]) - v(was[i])).len2(); d(*a).total_cmp(&d(*b)) }).unwrap(); let l = s.live.as_ref().unwrap(); let what = l.laid.iter().enumerate().find_map(|(c, l)| if l.cloth.contains(&(i as u32)) { Some(format!("cloth {c}")) } else { l.battens.iter().position(|b| b.contains(&(i as u32))).map(|b| format!("cloth {c} batten {b} point {}", i as u32 - l.battens[b].start)) }).unwrap_or_default(); print!("{:.2}s {quick:.1} {what} {:.0}% | ", f as f32 / 60.0, far[far.len() - 1] * 100.0); }
+            was = x.clone(); s.took_from(x); if std::env::var("CLOCK").is_ok() { if [0, 30, 60].contains(&f) { print!("  pairs {c:?}"); } if f + 2 == frames { g.watch(); } if f + 1 == frames { println!("  {}", g.times().iter().take(14).map(|t| format!("{} {:.2}", t.0, t.1)).collect::<Vec<_>>().join(", ")); } } if f % 10 == 0 { cross = cross.max(crossed(&s)); }
+        }
+        times.sort_by(f64::total_cmp); println!("{name:11} {what:58} {:5} points, built in {built:4.0} ms, {:4.1} ms a frame, slowest {:4.0} | stretch 99 % {:5.1} % worst {:6.1} % | fastest {fast:5.1} m/s, at the end {late:4.1} | out to {out:4.2} m | crossed {cross}, not searched {} | {:4.0} g lifts {:4.0} g, forward {:4.0} g, swing or turns {:.0}{broke}", lay.x.len(), times[times.len() / 2], times[times.len() - 1], stretch.0 * 100.0, stretch.1 * 100.0, lost >> 16, s.heavy * 1e3, s.stats[1] / 9.81e-3, s.stats[0] / 9.81e-3, s.stats[3]);
+    }
+}

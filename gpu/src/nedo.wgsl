@@ -359,6 +359,9 @@ fn onto(j: u32, count: u32, first: u32, o: u32, x: H4, keep: bool) -> H4 { if (j
 }
 var<workgroup> pa: array<vec4f, 192>;
 fn full(j: u32, n: u32) -> mat4x4f { let b = block(j, n); return mat4x4f(vec4f(b[0]), vec4f(b[1]), vec4f(b[2]), vec4f(b[3])); }
+// However often a piece was taken back, its step never gets smaller than this part of the way that the force left on it would push it
+// in one step of time: so short a way is always downhill, and without it a stiff batten could be left behind for a second and then jump.
+const LEAST = 0.01;
 @compute @workgroup_size(192) fn pace(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l: u32) {
     let c = u.t_comp + 4u * wg.x; let first = t[c + 2u]; let count = t[c + 3u]; let o = l % 24u; var q = vec4f(0.0);
     for (var k = l / 24u; k < count; k += 8u) { q += s[s_pool(first + k) + o]; } pa[l] = q;
@@ -369,7 +372,7 @@ fn full(j: u32, n: u32) -> mat4x4f { let b = block(j, n); return mat4x4f(vec4f(b
     workgroupBarrier();
     if (l == 0u) {
         var r = vec4f(row(BC2)); for (var k = 0u; k < 24u; k++) { r += full(C2 + 4u * k, 1u) * pa[24u + k]; }
-        let q2 = min(s[s_scale(wg.x)].xyz, vec3f(u.max_log)) + 2.0 * tanh(clamp(r.xyz * 0.5, vec3f(-15.0), vec3f(15.0))) - 1.0; s[s_scale(wg.x)] = vec4f(max(q2, vec3f(-20.0)), s[s_scale(wg.x)].w);
+        let q2 = min(s[s_scale(wg.x)].xyz, vec3f(u.max_log)) + 2.0 * tanh(clamp(r.xyz * 0.5, vec3f(-15.0), vec3f(15.0))) - 1.0; let q3 = m[u.m_comp + wg.x]; s[s_scale(wg.x)] = vec4f(max(q2, vec3f(log(max(LEAST * s[s_rms(wg.x)].x * u.dt * u.dt / max(q3.y * q3.z, 1e-12), 2e-9)))), s[s_scale(wg.x)].w);
     }
 }
 const ONE = 0x3f800000u;
@@ -429,7 +432,10 @@ fn clip_ee(i: u32) {
 }
 fn strays(x: vec3f, i: u32) -> bool { let d = x - on_edge(x, s[at(REF, i)].xyz, s[at(AIM, i)].xyz); let r = 0.5 * u.gamma * u.reach; return dot(d, d) > r * r; }
 fn moved(i: u32) -> vec3f {           // as far as it may go: not through a plane, and not away from the way that was searched
-    let x = s[i].xyz; let d = go(i) * bitcast<f32>(atomicLoad(&a[a_part(i)]));
+    let x = s[i].xyz;
+    // a batten's point has no layers to mind, and is too heavy for a cloth's soft push: it stops at a part's surface
+    if (m[u.m_vert + i].w > 1.5 && t[u.t_pin + i] == NONE) { let bn = s[at(BN, i)]; let y = x + go(i); if (bn.w == 0.0) { return y; } return y - min(dot(y - s[at(BP, i)].xyz, bn.xyz), 0.0) * bn.xyz; }
+    let d = go(i) * bitcast<f32>(atomicLoad(&a[a_part(i)]));
     if (u.surface == 0u || t[u.t_pin + i] != NONE || !strays(x + d, i)) { return x + d; }
     var lo = 0.0; var hi = 1.0; for (var k = 0u; k < 10u; k++) { let c = 0.5 * (lo + hi); if (strays(x + c * d, i)) { hi = c; } else { lo = c; } } atomicAdd(&a[LOST], 1u); return x + lo * d;
 }

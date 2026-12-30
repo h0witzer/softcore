@@ -23,10 +23,12 @@ pub struct Live {
     pub back: Vec<[f32; 4]>, pub said: Vec<u32>, kept: Vec<Vec<u8>>,
     /// The air's force on the cloth, N, and the fastest point, m/s.
     pub air: V3, pub fastest: f32, pub counts: [u32; 3],
+    /// A place and a way through it, and how strongly the air turns the cloth about that, N m.
+    pub about: (V3, V3), pub twist: f32,
 }
 impl Live {
     pub fn new(size: f32, keep: f32, near: f32) -> Live {
-        Live { lay: Lay::default(), laid: vec![], set: Settings { rate: RATE, most: STEPS, near, reach: 0.45 * size, keep, loss: 0.01, ..Settings::default() }, card: None, sticks: vec![], hand: None, was: vec![], back: vec![], said: vec![], kept: vec![], air: V3::ZERO, fastest: 0.0, counts: [0; 3] }
+        Live { lay: Lay::default(), laid: vec![], set: Settings { rate: RATE, most: STEPS, near, reach: 0.45 * size, keep, loss: 0.01, ..Settings::default() }, card: None, sticks: vec![], hand: None, was: vec![], back: vec![], said: vec![], kept: vec![], air: V3::ZERO, fastest: 0.0, counts: [0; 3], about: (V3::ZERO, V3::Z), twist: 0.0 }
     }
     /// Lays everything out for a card. Gives a list of numbers: for every buffer its size, where its start lies in memory and
     /// how long that is; the same two for the shader and for the names of its entry points; how much to read back of the
@@ -72,11 +74,11 @@ impl Live {
             }
         }
         // the air pushes back with the square of the speed across the cloth, as the card has it
-        let (mut force, mut fastest) = (V3::ZERO, 0.0f32); let wind = down_v(self.set.wind);
+        let (mut force, mut fastest, mut turn) = (V3::ZERO, 0.0f32, V3::ZERO); let wind = down_v(self.set.wind);
         for c in &world.cloths { for t in &c.tris {
-            let [a, b, d] = t.map(|i| c.x[i as usize]); let v = t.iter().fold(V3::ZERO, |s, i| s + c.v[*i as usize]) * (1.0 / 3.0) - wind; let n = (b - a).cross(d - a); let q = v.dot(n) / n.len().max(1e-12); force += n * (-0.5 * self.set.air * q.abs() * q);
+            let [a, b, d] = t.map(|i| c.x[i as usize]); let v = t.iter().fold(V3::ZERO, |s, i| s + c.v[*i as usize]) * (1.0 / 3.0) - wind; let n = (b - a).cross(d - a); let q = v.dot(n) / n.len().max(1e-12); let f = n * (-0.5 * self.set.air * q.abs() * q); force += f; turn += ((a + b + d) * (1.0 / 3.0) - self.about.0).cross(f);
         } fastest = c.v[..c.fabric_points].iter().map(|v| v.len2()).fold(fastest, f32::max); }
-        self.air = self.air.lerp(force, 1.0 / 60.0); self.fastest = fastest.sqrt(); self.was = x;
+        self.air = self.air.lerp(force, 1.0 / 90.0); self.twist = turn.dot(self.about.1); self.fastest = fastest.sqrt(); self.was = x;
     }
     fn point(&self, g: &Grip, world: &World) -> Option<u32> {
         let Grip::Cloth { cloth, vert } = *g else { return None }; let l = &self.laid[cloth]; if vert < l.cloth.len() { return Some(l.cloth.start + vert as u32); }

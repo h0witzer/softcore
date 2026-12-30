@@ -123,7 +123,7 @@ impl Card {
         for e in &edges { let (a, b) = (scene.x[order[e[0] as usize] as usize], scene.x[order[e[1] as usize] as usize]); length = length.max(((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()); }
         if set.layers { z.edges = edges.len() as u32; z.faces = faces.len() as u32; z.surface = skin.len() as u32; }
         z.t_edge = t.len() as u32; t.extend(edges.iter().flatten()); z.t_face = t.len() as u32; t.extend(faces.iter().flatten()); z.t_pin = t.len() as u32; t.extend(&pin); z.t_surface = t.len() as u32; t.extend(&skin);
-        let mut touch = vec![0.0; n]; for &i in &skin { touch[i as usize] = 1.0; } if skin.is_empty() { touch.fill(1.0); }
+        let mut touch = vec![0.0; n]; for &i in &skin { touch[i as usize] = 1.0; } for i in scene.links.iter().flat_map(|l| l.at).filter(|i| *i != NONE) { touch[to(i) as usize] = 2.0; } if skin.is_empty() { touch.fill(1.0); }
         z.m_vert = m.len() as u32; for (k, &i) in order.iter().enumerate() { m.push([scene.mass[i as usize], scene.rub[i as usize], of[k] as f32, touch[k]]); }
         z.m_pin = m.len() as u32; m.extend(&on); z.m_comp = m.len() as u32; m.extend(share);
         z.m_part = m.len() as u32; parts::lay(&scene.parts, &mut m, &mut z.m_node, &mut z.m_skin); z.m_pose = m.len() as u32; m.resize(m.len() + 2 * (set.most as usize + 1) * scene.parts.len().max(1), [0.0; 4]);

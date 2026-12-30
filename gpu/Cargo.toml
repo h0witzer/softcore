@@ -25,8 +25,8 @@ required-features = ["wgpu"]
 name = "match"
 required-features = ["wgpu"]
 [[example]]
-name = "wing"
+name = "live"
 required-features = ["wgpu"]
 [[example]]
-name = "live"
+name = "designs"
 required-features = ["wgpu"]

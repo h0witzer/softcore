@@ -206,8 +206,9 @@ written yet: today the caller makes it.
 
 ### Cloth
 
-A flat piece is laid out on a grid along its grain and cut exactly to its outline. From there it runs on the
-**graphics card**, in a crate of its own (`gpu/`).
+A flat piece is cut exactly to its outline (`src/cut.rs`): points along the outline, points of a square grid
+along the grain inside it, and triangles between them. No triangle goes across the outline, so a slit stays
+open however narrow it is. From there the piece runs on the **graphics card**, in a crate of its own (`gpu/`).
 
 The method is the Neural Deformable Optimizer (NeDO: Zhou, Zhou, Cao, Macklin and Chen, December 2026;
 code under Apache-2.0). It works like this:
@@ -226,7 +227,9 @@ The network started from the authors' own and was trained further for thin fabri
 - **Fabrics.** Silk, cotton, wool and canvas are described by what a fabric laboratory measures: weight,
   stretch, shear and bending.
 - **Battens.** A wooden batten sewn to the cloth is a part of its own. It bends by its section and its
-  material, at any angle to the grain.
+  material, at any angle to the grain. It can be clamped at either end or in between, and it lies on the floor
+  and on parts like the cloth does. Battens do not touch each other yet. A batten so stiff that one step cannot
+  carry it is made softer, but never so much that it shows.
 - **Threads are softer than real ones**, as stiff as the passes of one step can carry. They stiffen as they
   give, from about 8 % on. In a hard flap they stretch by 3 to 4 %.
 
@@ -239,7 +242,8 @@ hand or a hard slider from blowing the cloth up:
   stroke, and the page shows the stroke the wings really make.
 - **No motion comes from nowhere.** What a step leaves unsolved would turn into speed. So every step adds up
   the energy of each loose piece, and slows the piece down by what is not accounted for. A pass that leaves
-  more energy than it found is taken back.
+  more energy than it found is taken back. The step a piece may take never shrinks to nothing, though: before
+  12-30 a stiff spar could creep a few centimetres out of place and then jump back.
 - **The first guess remembers.** Each step starts from how every point lately sped up. Without that the
   passes hold the cloth back a little in every step, and it swings as if through syrup.
 
@@ -250,14 +254,39 @@ Checked on 2026-12-30, all on the card:
 | Ash batten, sag of its tip | 21.5 mm, beam theory 21.3 mm |
 | Strip hanging over an edge, bending stiffness | silk, cotton and canvas 13 to 18 % below the value put in, with coarse and finer grids alike |
 | Hung curtain, 600 mm long | 0.7 mm longer; 0.5 % at most while it falls |
-| Drape test, share of the ring still covered | silk 42 %, cotton 52 %, canvas 84 % |
-| Two seconds of swinging by two corners, against a run with 13 times the work | silk 4 mm off on average, wool 5, cotton 6, canvas 13; the first swing keeps 93 to 97 % of its energy, the second 78 to 123 % |
+| Drape test, share of the ring still covered | silk 42 %, cotton 53 %, canvas 85 % |
+| Two seconds of swinging by two corners, against a run with 13 times the work | silk 4 mm off on average, wool 4, cotton 6, canvas 11; the first swing keeps 93 to 97 % of its energy, the second 82 to 122 % |
 | 44 rough cases: 4 fabrics shaken, pulled through the floor and a ball, yanked and let go, in a gale of 8 m/s, wings with every slider at most and with the stroke slider jumping | nothing blew up, nothing crossed, and what is let go comes to rest |
-| The most any thread stretched in those | 37 %, apart from cloth hung in the gale: there silk 60 %, wool 54 %, cotton 47 % (99 of 100 threads under 24 %) |
+| The most any side of a triangle stretched in those | cloth on or over something 36 %; hung in the gale silk 71 %, wool 53 %, cotton 49 %; wings with everything at most 34 to 51 % (99 of 100 under 28 % in all of them) |
+| 110 random designs for the canvas board, flown for 2 seconds each: 1 to 8 pieces, 0 to 6 battens, still, flapping, turned by a motor or by the wind | none blew up, no triangle crossed another |
+| 1,200 random outlines, cut only | area right to 0.4 %, no triangle turned over, no point lighter than a hundredth of a cell |
 
-`gpu/examples/rough.rs` runs the 44 cases and `gpu/examples/lively.rs` the swinging.
+`gpu/examples/rough.rs` runs the 44 cases, `gpu/examples/lively.rs` the swinging, `gpu/examples/designs.rs` the
+random designs and `demo/examples/cut.rs` the outlines.
 
 A cloth's motion is therefore believable and not exact, which is what this feature promises.
+
+### The canvas board
+
+The page's Canvas scene is a drawing board beside the flying model (`demo/src/design.rs`, `demo/board.js`). A
+person draws the flat piece, lays battens on it, puts clamps where a hub holds them, and it flies at once.
+
+- **What is drawn:** an outline with straight or bowed edges, battens of ash, spruce, bamboo or balsa in any
+  section, and clamps.
+- **How often:** one piece, a mirrored pair, or 2 to 12 around the middle.
+- **What moves it:** nothing, a flapping hub, a motor, or the wind alone. A windmill speeds up by how the air
+  pushes its sails.
+- **How it stands:** flat, facing the wind or anything between. One piece can climb around a mast as a screw; it
+  is then cut longer toward the mast, as a real one has to be.
+- **Cut fuller:** how much wider the canvas is than the space between its battens, so that it bellies.
+- **What it tells:** the weight, the lift, the push along the wind, how far it really swings or how fast it turns.
+  Lift and push are plausible, not exact.
+- The design is kept in the browser. It can be saved to a file and opened again.
+- An outline that cannot be cut (it crosses itself, or the copies overlap) is named, and the last good one goes
+  on flying.
+- The grid is about 2,200 points. A card that cannot keep up in the first three seconds gets a coarser one.
+
+Not there yet: free flight, holes, more than one outline in a design, and the cutting pattern as DXF or SVG.
 
 ### Rubber on the same solver
 
@@ -274,6 +303,7 @@ bar droops 3.3 mm where a beam droops 9.2), rubber's own surface against parts, 
 | Contact of every soft part with a stiff part's own mesh, with friction | works live |
 | Cage around a closed mesh, for rubber blocks | works live |
 | Cloth with battens and air, that never passes through itself | works live, on the graphics card |
+| Drawing one's own canvas with battens and watching it fly | works live |
 | Solid rubber on the graphics card | motion checked on a bar; not on the page yet |
 | Line of nodes with bend and twist, for a straight hose | works live |
 
@@ -335,12 +365,12 @@ Cloth on the graphics card (RTX 3090):
 
 | Scene | Desktop | Browser |
 |---|---|---|
-| Two canvas wings with battens, 2,918 points | 14 ms | real time, with little to spare |
+| The canvas board's seven designs, 2,300 to 2,650 points | 11 to 14 ms | real time |
 | Cloth of 2,500 points, hung or on something | 12 to 14 ms | real time |
-| A wing pulled hard with the mouse | not tried | 0.93 of real time to all of it |
 | Silk pulled off a table with the mouse | not tried | 0.81 of real time |
 
-**Only this one card is measured.** A laptop's card will be several times slower and needs a coarser cloth.
+**Only this one card is measured.** A laptop's card will be several times slower. The canvas board then takes a
+coarser grid by itself. Most of the time is spent on steps and passes, whatever the size: 200 points take 10 ms.
 Without a graphics card there is no cloth.
 
 Measuring a boot takes 14 to 20 seconds and a spring 4 to 10, once for each shape. It belongs off the window thread, and the

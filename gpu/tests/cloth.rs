@@ -13,7 +13,7 @@ impl Try {
     fn new(flat: &Mesh, size: f32, f: Fabric, battens: &[Batten], parts: &[(Rigid, Mesh)], calm: f32, air: f32, held: impl Fn(V3) -> bool) -> Try {
         let set = Settings { rate: RATE, most: STEPS, near: 0.0015, reach: 0.45 * size, keep: (-calm).exp(), loss: 0.01, air, ..Settings::default() };
         let rigids: Vec<Rigid> = parts.iter().map(|p| p.0.clone()).collect(); let mut scene = Scene::default(); for (r, m) in parts { scene.part(r, m); }
-        let cloth = Cloth::new(flat, V3::X, size, f, battens); let laid = scene.cloth(&cloth, battens, |p| held(p).then_some(0), &rigids, &set);
+        let cloth = Cloth::new(flat, V3::X, size, f, battens); let by: Vec<Option<usize>> = cloth.x[..cloth.fabric_points].iter().map(|p| held(*p).then_some(0)).collect(); let laid = scene.cloth(&cloth, &by, &rigids, &set);
         let (d, q) = open(); let solver = Solver::new(&d, &q, &scene, NET, set); Try { cloth, laid, scene, solver, poses: rigids.iter().map(pose).collect(), speed: 0.0 }
     }
     fn frame(&mut self) {
@@ -64,7 +64,7 @@ fn a_hung_curtain_does_not_stretch() {
 #[test]
 fn a_wooden_batten_sags_as_a_beam_does() {
     let (long, wide, thick, clamp) = (0.62, 0.006, 0.0024, 0.02); let light = Fabric { weight: 0.02, ..Fabric::SILK };
-    let b = Batten { from: v3(0.0, 0.01, 0.0), to: v3(long, 0.01, 0.0), wide, thick, young: ASH.0, density: ASH.1, clamp: Some((0, clamp)) };
+    let b = Batten { from: v3(0.0, 0.01, 0.0), to: v3(long, 0.01, 0.0), wide, thick, young: ASH.0, density: ASH.1, clamp: [Some((0, clamp)), None] };
     let mut t = Try::new(&sheet(V3::ZERO, long, 0.02), 0.01, light, &[b], &[wall()], 6.0, 0.0, |_| false); t.run(4.0);
     let tip = at(t.scene.x[t.laid.battens[0].end as usize - 1]); let (ei, q, l) = (ASH.0 * wide * thick.powi(3) / 12.0, (ASH.1 * wide * thick + light.weight * 0.02) * 9.81, long - clamp); let want = q * l.powi(4) / (8.0 * ei);
     println!("batten tip sags {:.2} mm, beam theory {:.2} mm; moving {:.2} mm/s", -tip.z * 1e3, want * 1e3, t.speed * 1e3); assert!((-tip.z / want - 1.0).abs() < 0.03);

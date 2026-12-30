@@ -1,7 +1,8 @@
 //! Six assemblies with soft parts, each part modeled straight or flat, and what the page calls.
+pub mod design;
 pub mod live;
+pub use design::{Copies, Design, Motion};
 pub use live::Live;
-use softcore::cloth::ASH;
 use softcore::fine::Measured;
 use softcore::math::*;
 use softcore::*;
@@ -31,15 +32,23 @@ pub struct Scene {
     done: usize, sum: f32,
     /// Its cloth, where it runs on the graphics card.
     pub live: Option<Live>,
+    /// What is on the board, the hub of each copy of it, how far its beat or turn has come and how fast it goes, turns a second.
+    pub design: Design, hubs: Vec<usize>, beat: f32, speed: f32,
+    /// What all of it weighs, kg, and how much it resists being turned, kg m².
+    pub heavy: f32, lazy: f32,
 }
 /// The height of the stand the gripper's part waits on.
 const STAND: f32 = 0.034;
 fn ease(t: f32) -> f32 { let t = t.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 
 impl Scene {
-    pub fn new(kind: u32, set: [f32; 6]) -> Scene {
-        let mut s = Scene { world: World::new(), kind, t: 0.0, steps: 16, set, eased: set, skins: vec![], rod: None, free: usize::MAX, hose: 0..0, black: vec![], verts: vec![], normals: vec![], colours: vec![], weave: vec![], tris: vec![], stats: [0.0; 4], done: 0, sum: 0.0, live: None };
-        match kind { 0 => s.arm(), 1 => s.gripper(), 2 => s.flyer(), 3 => s.boot(), 4 => s.lamp(), _ => s.drape() }
+    /// Scene `kind` with its sliders at `set`; the canvas scene with the wings it opens with.
+    pub fn new(kind: u32, set: [f32; 6]) -> Scene { let mut d = Design::sample(0); (d.rate, d.wind, d.stroke, d.fabric) = (set[0], set[1], set[2] * PI / 180.0, set[3] as usize); Scene::with(kind, set, d, POINTS) }
+    /// The canvas scene with what is drawn on the board, its canvas laid out with about so many points.
+    pub fn of(d: Design, points: f32) -> Scene { Scene::with(2, [d.rate, d.wind, d.stroke * 180.0 / PI, d.fabric as f32, 0.0, 0.0], d, points) }
+    fn with(kind: u32, set: [f32; 6], design: Design, points: f32) -> Scene {
+        let mut s = Scene { world: World::new(), kind, t: 0.0, steps: 16, set, eased: set, skins: vec![], rod: None, free: usize::MAX, hose: 0..0, black: vec![], verts: vec![], normals: vec![], colours: vec![], weave: vec![], tris: vec![], stats: [0.0; 4], done: 0, sum: 0.0, live: None, design, hubs: vec![], beat: 0.0, speed: 0.0, heavy: 0.0, lazy: 1.0 };
+        match kind { 0 => s.arm(), 1 => s.gripper(), 2 => s.canvas(points), 3 => s.boot(), 4 => s.lamp(), _ => s.drape() }
         if s.live.is_some() { (s.eased[1], s.eased[2]) = (0.0, 0.0); }
         s.show();
         s
@@ -200,14 +209,18 @@ impl Scene {
         }
     }
 
-    /// A flat piece of fabric and the battens sewn to it.
-    fn cloth(&mut self, flat: &Mesh, grain: V3, size: f32, fabric: usize, battens: &[Batten], held: impl Fn(V3) -> Option<usize>, start: impl Fn(V3) -> V3) {
+    /// A flat piece of fabric and the battens sewn to it: which part holds a place of the flat piece, how much fuller it is cut there,
+    /// and where that place starts; the last is asked of the battens too.
+    fn cloth(&mut self, flat: &Mesh, grain: V3, size: f32, fabric: usize, battens: &[Batten], held: impl Fn(V3) -> Option<usize>, fuller: impl Fn(V3) -> [f32; 3], start: impl Fn(V3, bool) -> V3) {
         let (f, colour) = FABRICS[fabric.min(3)];
         let (skin, mesh) = self.world.add_cloth(flat, grain, size, f, battens);
         let k = self.world.cloths.len() - 1;
-        for p in &mut self.world.cloths[k].x { *p = start(*p); }
-        let placed: Vec<Batten> = battens.iter().map(|b| Batten { from: start(b.from), to: start(b.to), ..*b }).collect();
-        if let Some(l) = &mut self.live { let set = l.set; let laid = l.lay.cloth(&self.world.cloths[k], &placed, held, &self.world.rigids, &set); l.laid.push(laid); for i in 0..battens.len() { l.stick(k, i); } }
+        let c = &mut self.world.cloths[k];
+        let n = c.fabric_points;
+        let by: Vec<Option<usize>> = c.x[..n].iter().map(|p| held(*p)).collect();
+        for (t, s) in c.tris.iter().zip(&mut c.fuller) { *s = fuller(t.iter().fold(V3::ZERO, |s, i| s + c.x[*i as usize]) * (1.0 / 3.0)); }
+        for (i, p) in c.x.iter_mut().enumerate() { *p = start(*p, i < n); }
+        if let Some(l) = &mut self.live { let set = l.set; let laid = l.lay.cloth(&self.world.cloths[k], &by, &self.world.rigids, &set); l.laid.push(laid); for i in 0..battens.len() { l.stick(k, i); } }
         let n = self.colours.len();
         self.skin(skin, &mesh, colour);
         for (w, p) in self.weave[n..].iter_mut().zip(&self.world.cloths[k].flat) { *w = v3(p[0], p[1], fabric as f32 + 1.0); }
@@ -219,36 +232,50 @@ impl Scene {
         }
     }
 
-    /// Canvas wings on ash battens that fan out from a hub. The hubs flap; the rest follows.
-    fn flyer(&mut self) {
-        self.live = Some(Live::new(WING, 0.8, 0.0015));
-        let up = V3::Z * FLY;
-        let body = Mesh::rounded(v3(0.17, 0.0, 0.0), 0.007, 20);
-        self.part(Rigid::driven(up - V3::X * 0.05, V3::ZERO, 0.0).ghost(), body, WOOD * 0.55);
-        for s in [1.0f32, -1.0] {
-            // the hub turns about the body; its fingers and the canvas are modeled flat
-            // the fingers: angle back from straight out, length, section
-            let fingers = [(FIRST, 0.56f32, 0.007f32, 0.0036f32), (-0.27, 0.53, 0.005, 0.0022), (-0.66, 0.44, 0.005, 0.0019), (-1.08, 0.35, 0.005, 0.0017), (-1.50, 0.27, 0.005, 0.0016)];
-            let hub = Mesh::lathe(&[[0.0, -0.005], [0.024, -0.005], [0.026, -0.003], [0.026, 0.003], [0.024, 0.005], [0.0, 0.005]], 40).moved(Quat::ID, V3::Y * (s * 0.028));
-            let hub = self.part(Rigid::driven(up, V3::ZERO, 0.0).ghost(), hub, WOOD * 0.55);
-            let root = up + V3::Y * (s * 0.028);
-            let way = |a: f32| v3(a.sin(), s * a.cos(), 0.0);
-            // the canvas is cut fuller than the fan is wide, as a sail is: the hub holds its fingers a little closer than they lie on
-            // the flat piece, and between them it can belly out
-            let full = |p: V3| { let r = p - root; let flat = r.x.atan2(r.y * s); let long = r.x.hypot(r.y); let a = FIRST + (flat - FIRST) * (1.0 - FULL); let q = way(a) * long;
-                let between = fingers.windows(2).find(|f| flat <= f[0].0 && flat >= f[1].0).map_or(0.0, |f| (PI * (flat - f[1].0) / (f[0].0 - f[1].0)).sin()); root + q + V3::Z * (r.z - between * 0.06 * long) };
-            let battens: Vec<Batten> = fingers.iter().map(|&(a, long, wide, thick)| Batten { from: root, to: root + way(a) * long, wide, thick, young: ASH.0, density: ASH.1, clamp: Some((hub, 0.03)) }).collect();
-            let mut m = Mesh::default();
-            for (f, g) in fingers.iter().zip(&fingers[1..]) { for k in 0..=12 {
-                if k == 0 && !m.verts.is_empty() { continue; }
-                let t = k as f32 / 12.0;
-                // between two tips the edge hangs in towards the hub
-                let edge = (way(f.0) * f.1).lerp(way(g.0) * g.1, t) * (1.0 - 0.42 * t * (1.0 - t));
-                m.verts.extend([root + edge.unit() * 0.022, root + edge]);
-            } }
-            for k in 0..m.verts.len() as u32 / 2 - 1 { let a = 2 * k; m.tris.extend([[a, a + 1, a + 3], [a, a + 3, a + 2]]); }
-            self.cloth(&m, V3::Y, WING, self.set[3] as usize, &battens, |p| ((p - root).len() < 0.027).then_some(hub), full);
+    /// What is drawn on the board, as often as it is there, each with a hub that holds it and is driven.
+    fn canvas(&mut self, points: f32) {
+        let d = self.design.clone();
+        let count = d.count();
+        // a ribbon needs a few cells across it, however few that makes along the whole
+        let size = (d.area() * count as f32 / points).sqrt().clamp(0.005, 0.05).min((d.area() / d.edge()).max(0.002));
+        self.live = Some(Live::new(size, 0.8, 0.15 * size));
+        let middle = V3::Z * d.high();
+        let mut floor = Rigid::driven(v3(0.0, 0.0, -0.05), v3(4.0, 4.0, 0.05), 0.0);
+        floor.friction = 0.4;
+        if let Some(l) = &mut self.live { l.part(&floor, &Mesh::cuboid(floor.half)); l.lay.parts[0].wide = true; }
+        self.world.add_part(floor);
+        // what turns, turns on a post; what flaps in a pair has a body
+        match (d.motion, d.copies) {
+            (Motion::Turn | Motion::Blown, _) => {
+                let (r, back) = (0.006, 0.05 * d.tilt.sin());
+                let mut post = Mesh::lathe(&[[0.0, 0.0], [0.07, 0.0], [0.07, 0.004], [r, 0.010], [r, middle.z - 0.03 * d.tilt.cos() - 0.5 * d.rise.abs()], [0.0, middle.z - 0.03 * d.tilt.cos() - 0.5 * d.rise.abs()]], 40).moved(Quat::ID, d.axis() * -back);
+                if back > 0.01 { post.add(&Mesh::lathe(&[[0.0, -back - r], [r, -back - r], [r, 0.0], [0.0, 0.0]], 24).moved(d.stands(), middle)); }
+                self.part(Rigid::driven(V3::ZERO, V3::ZERO, 0.0).shaped(&post), post, DARK);
+            }
+            (Motion::Flap, Copies::Pair) => { self.part(Rigid::driven(middle + d.stands().rot(V3::X * -0.05), V3::ZERO, 0.0).ghost(), Mesh::rounded(v3(0.17, 0.0, 0.0), 0.007, 20).moved(d.stands(), V3::ZERO), WOOD * 0.55); }
+            _ => {}
         }
+        let mut ring = d.ring();
+        if (0..ring.len()).map(|i| { let (a, b) = (ring[i], ring[(i + 1) % ring.len()]); a[0] * b[1] - a[1] * b[0] }).sum::<f32>() < 0.0 { ring.reverse(); }
+        let flat = |p: V3| [p.x, p.y];
+        for k in 0..count {
+            let hub = self.world.rigids.len();
+            let (battens, stiff) = d.battens(k, hub);
+            let shape = d.hub(k, &stiff, middle);
+            let mut r = Rigid::driven(middle, V3::ZERO, 0.0);
+            // a mast is in the canvas's way; a clamp is not, for the canvas is in it
+            if d.rise == 0.0 { r = r.ghost(); }
+            self.part(r, shape, WOOD * 0.55);
+            self.hubs.push(hub);
+            let mut outline: Vec<V3> = ring.iter().map(|p| { let p = d.copy(k, *p); v3(p[0], p[1], 0.0) }).collect();
+            let mirrored = d.copies == Copies::Pair && k == 1;
+            if mirrored { outline.reverse(); }
+            let grain = d.copy(k, [1.0, 0.0]);
+            let (place, fuller) = (d.place(), d.fuller());
+            self.cloth(&Mesh::sheet(&outline), v3(grain[0], grain[1], 0.0), size, d.fabric, &battens, |p| d.holds_at(d.uncopy(k, flat(p))).then_some(hub),
+                |p| { let s = fuller(d.uncopy(k, flat(p))); [s[0], if mirrored { -s[1] } else { s[1] }, s[2]] }, |p, canvas| place(k, d.uncopy(k, flat(p)), canvas));
+        }
+        if let Some(l) = &mut self.live { l.about = (middle, d.axis()); let m = &l.lay.mass; self.heavy = m.iter().sum(); self.lazy = 1e-5 + l.lay.x.iter().zip(m).map(|(x, m)| { let p = softcore_gpu::down(*x); m * (v3(p[0], p[1], p[2]) - middle).cross(d.axis()).len2() }).sum::<f32>() * 1.2; }
     }
 
     /// A square of fabric let fall over a part, or hung by two corners.
@@ -276,7 +303,7 @@ impl Scene {
         let long = 2.0 * half;
         let flat = Mesh { verts: vec![at, at + V3::X * long, at + V3::X * long + V3::Y * long, at + V3::Y * long], tris: vec![[0, 1, 2], [0, 2, 3]] };
         // no fabric falls perfectly level: a square let go flat would drape in perfect mirror images
-        self.cloth(&flat, V3::X, SIZE, self.set[0] as usize, &[], |p| (hung && p.x < 1e-3 && (p.y.abs() > half - 0.012)).then_some(part), |p| p + V3::Z * (0.004 * (p.x * 9.0 + 1.0).sin() * (p.y * 7.0).cos()));
+        self.cloth(&flat, V3::X, SIZE, self.set[0] as usize, &[], |p| (hung && p.x < 1e-3 && (p.y.abs() > half - 0.012)).then_some(part), |_| [1.0, 0.0, 1.0], |p, _| p + V3::Z * (0.004 * (p.x * 9.0 + 1.0).sin() * (p.y * 7.0).cos()));
     }
 
     /// The vertices of the soft parts, each part's first and last.
@@ -315,18 +342,25 @@ impl Scene {
     /// Where the parts are in the next frame of a scene on the card, step by step, and what blows and pulls.
     pub fn ahead(&mut self) -> (softcore_gpu::Settings, Vec<live::Poses>) {
         let (t, kind) = (self.t, self.kind);
-        let from = self.eased; for (e, to) in self.eased.iter_mut().zip(self.set) { *e += (to - *e) * 0.08; } self.eased[0] = self.set[0]; let set = self.eased; let at = |k: u32| std::array::from_fn(|i| from[i] + (set[i] - from[i]) * k as f32 / live::STEPS as f32);
+        let from = self.eased; for (e, to) in self.eased.iter_mut().zip(self.set) { *e += (to - *e) * 0.08; } let set = self.eased; let at = |k: u32| std::array::from_fn(|i| from[i] + (set[i] - from[i]) * k as f32 / live::STEPS as f32);
         let Some(l) = &mut self.live else { return Default::default() };
         let wind = if kind == 2 { v3(-set[1], 0.0, 0.0) } else { v3(-set[2] * (1.0 + 0.35 * (t * 2.3).sin() + 0.2 * (t * 5.9).sin()), set[2] * 0.3 * (t * 1.7).sin(), 0.0) };
         l.set.wind = softcore_gpu::up([wind.x, wind.y, wind.z]);
         let g = self.world.gravity;
         l.set.down = softcore_gpu::up([g.x, g.y, g.z]);
         let rigids = &self.world.rigids;
-        let mut out: Vec<live::Poses> = (0..=live::STEPS).map(|k| { let mut r = rigids.clone(); drive(kind, &mut r, t + k as f32 / live::RATE, &at(k)); live::poses(&r) }).collect();
+        let (d, hubs) = (&self.design, &self.hubs);
+        let mut out: Vec<live::Poses> = (0..=live::STEPS).map(|k| {
+            let mut r = rigids.clone();
+            let t = t + k as f32 / live::RATE;
+            if k > 0 && kind == 2 { self.speed = d.speed(&at(k), t, self.speed); self.beat += self.speed / live::RATE; }
+            if kind == 2 { d.drive(&mut r, hubs, t, self.beat, &at(k)) } else { drive(kind, &mut r, t, &at(k)) }
+            live::poses(&r)
+        }).collect();
         l.reach_out(&mut out);
         let settings = l.set;
         self.t = t + live::STEPS as f32 / live::RATE;
-        drive(kind, &mut self.world.rigids, self.t, &set);
+        if kind == 2 { self.design.drive(&mut self.world.rigids, &self.hubs, self.t, self.beat, &set) } else { drive(kind, &mut self.world.rigids, self.t, &set) }
         (settings, out)
     }
     /// What to write for the next frame.
@@ -337,7 +371,8 @@ impl Scene {
         let Some(l) = &mut self.live else { return };
         l.took(x, &mut self.world);
         let points = self.world.cloths.iter().map(|c| c.fabric_points).sum::<usize>() as f32;
-        self.stats = if self.kind == 2 { [l.air.x, l.air.z, points, stroke(&self.eased) * 180.0 / PI] } else { [points, l.fastest * 1e3, 0.0, 0.0] };
+        if self.kind == 2 && self.design.motion == Motion::Blown { self.speed = design::blown(self.speed, l.twist, self.lazy); }
+        self.stats = if self.kind == 2 { [l.air.x, l.air.z, points, if self.design.motion == Motion::Flap { design::stroke(&self.eased) * 180.0 / PI } else { self.speed * 60.0 }] } else { [points, l.fastest * 1e3, 0.0, 0.0] };
         self.show();
     }
     pub fn show(&mut self) {
@@ -352,7 +387,7 @@ impl Scene {
 }
 
 fn drive(kind: u32, r: &mut [Rigid], t: f32, set: &[f32; 6]) {
-    match kind { 0 => drive_arm(r, t, set), 1 => drive_gripper(r, t, set), 2 => drive_flyer(r, t, set), 3 => drive_lever(r, t, set), 4 => drive_lamp(r, t, set), _ => {} }
+    match kind { 0 => drive_arm(r, t, set), 1 => drive_gripper(r, t, set), 3 => drive_lever(r, t, set), 4 => drive_lamp(r, t, set), _ => {} }
 }
 fn drive_arm(r: &mut [Rigid], t: f32, set: &[f32; 6]) {
     let go = ease((t - 2.2) / 1.5);
@@ -448,34 +483,27 @@ fn drive_lamp(r: &mut [Rigid], t: f32, set: &[f32; 6]) {
     } }
 }
 
-/// The angle of the wing's first finger, and how much fuller its canvas is cut than the fan is wide.
-const FIRST: f32 = 0.10;
-const FULL: f32 = 0.05;
-/// How far apart the points of its canvas are, m.
-const WING: f32 = 0.0098;
-/// How high the flyer hangs.
-const FLY: f32 = 0.36;
-/// How fast the motor can turn the hubs, rad/s. Like a hand it is only so strong: the quicker the beat, the shorter the stroke.
-const MOTOR: f32 = 10.0;
-/// How far the wings really swing to each side.
-fn stroke(set: &[f32; 6]) -> f32 { let (a, most) = (set[2] * PI / 180.0, MOTOR / (TAU * set[0]).max(1e-3)); a / (1.0 + (a / most).powi(4)).powf(0.25) }
-fn drive_flyer(r: &mut [Rigid], t: f32, set: &[f32; 6]) {
-    // the phase is kept by the page's own slider only between resets, so ramp the amplitude in
-    let a = ease(t) * (stroke(set) * (TAU * set[0] * t).sin() + 0.08);
-    r[1].q = Quat::turn(V3::X, a);
-    r[2].q = Quat::turn(V3::X, -a);
-}
+/// About how many points a design's canvas is laid out with, whatever its size, unless the graphics card cannot keep up with that.
+pub const POINTS: f32 = 2200.0;
 
 thread_local! { static APP: RefCell<Option<Scene>> = const { RefCell::new(None) }; }
 fn with<R: Default>(f: impl FnOnce(&mut Scene) -> R) -> R { APP.with(|a| a.borrow_mut().as_mut().map(f).unwrap_or_default()) }
 #[no_mangle] pub extern "C" fn start(kind: u32, a: f32, b: f32, c: f32, d: f32) { APP.with(|s| *s.borrow_mut() = Some(Scene::new(kind, [a, b, c, d, 0.0, 0.0]))); }
+// the board: the page asks for room for so many numbers, writes the design there, has it checked and starts it
+thread_local! { static BOARD: RefCell<Vec<f32>> = const { RefCell::new(vec![]) }; }
+fn drawn() -> Option<Design> { BOARD.with(|b| Design::read(&b.borrow())) }
+#[no_mangle] pub extern "C" fn board(n: usize) -> usize { BOARD.with(|b| { let mut b = b.borrow_mut(); b.clear(); b.resize(n.min(1 << 16), 0.0); b.as_ptr() as usize }) }
+#[no_mangle] pub extern "C" fn sample(which: usize) -> usize { BOARD.with(|b| { let mut b = b.borrow_mut(); *b = Design::sample(which).write(); b.len() }) }
+#[no_mangle] pub extern "C" fn drawing() -> usize { BOARD.with(|b| b.borrow().as_ptr() as usize) }
+#[no_mangle] pub extern "C" fn trouble() -> u32 { drawn().map_or(1, |d| d.trouble()) }
+#[no_mangle] pub extern "C" fn fly(points: f32) { if let Some(d) = drawn() { if d.trouble() == 0 { APP.with(|s| *s.borrow_mut() = Some(Scene::of(d, points.clamp(200.0, POINTS)))); } } }
+/// How high the design's middle is, how far it reaches from there, m, what it weighs, kg, and the spacing of its grid, m.
+#[no_mangle] pub extern "C" fn about(i: usize) -> f32 { with(|s| [s.design.high(), s.design.reach(), s.heavy, s.world.cloths.first().map_or(0.0, |c| c.step[0])][i.min(3)]) }
 #[no_mangle] pub extern "C" fn frame() { with(|s| s.frame()) }
 #[no_mangle] pub extern "C" fn part() -> u32 { with(|s| s.one_step() as u32) }
 #[no_mangle] pub extern "C" fn time() -> f32 { with(|s| s.t) }
 #[no_mangle] pub extern "C" fn show() { with(|s| s.show()) }
 #[no_mangle] pub extern "C" fn set(i: usize, v: f32) { with(|s| {
-    // a new flapping rate keeps the wing where it is in its beat
-    if s.kind == 2 && i == 0 && v > 0.0 { let beat = (s.t * s.set[0]).fract(); let n = (s.t.max(1.0) * v).ceil(); s.t = (n + beat) / v; }
     s.set[i] = v;
     if s.kind == 1 && i == 2 { let f = s.free; s.world.rigids[f].friction = v; }
 }) }
