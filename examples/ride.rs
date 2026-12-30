@@ -42,13 +42,13 @@ fn by_hand(s: &mut Soft, step: &mut dyn FnMut(&mut Soft) -> bool) {
     let still = look(s);
     let place = |along: f32| (still.len() as f32 * along) as usize;
     for along in [0.25, 0.5, 0.8] {
-        let (v, mut out, mut slow, mut fast, mut left, mut rest) = (place(along), vec![], 0.0f64, 0.0f64, 0.0f32, 0);
+        let (v, mut out, mut slow, mut fast, mut left, mut rest, mut all) = (place(along), vec![], 0.0f64, 0.0f64, 0.0f32, 0, 0.0);
         for far in [0.03, 0.1, 0.3, 1.0] {
             let mut came = [0.0f32; 2];
             for way in [V3::X, V3::X * -1.0, V3::Y, V3::Y * -1.0, V3::Z, V3::Z * -1.0] {
                 for f in 0..60 {
                     s.pull(Some((v, still[v] + way * (size * far * (f as f32 / 15.0).min(1.0)))));
-                    let t = Instant::now(); step(s); slow = slow.max(t.elapsed().as_secs_f64() * 1e3);
+                    let t = Instant::now(); step(s); let ms = t.elapsed().as_secs_f64() * 1e3; (slow, all) = (slow.max(ms), all + ms);
                 }
                 let d = (look(s)[v] - still[v]).dot(way) * 1e3;
                 came = [if came[0] == 0.0 { d } else { came[0].min(d) }, came[1].max(d)];
@@ -58,7 +58,7 @@ fn by_hand(s: &mut Soft, step: &mut dyn FnMut(&mut Soft) -> bool) {
             }
             out.push(format!("{:.0} mm: {:.1} to {:.1}", size * far * 1e3, came[0], came[1]));
         }
-        println!("    pulled at {:.0} {:.0} {:.0} by {}; {slow:.1} ms at worst, {fast:.1} m/s, still after {:.1} s, {left:.2} mm from where it was", still[v].x * 1e3, still[v].y * 1e3, still[v].z * 1e3, out.join(", "), rest as f32 / 60.0);
+        println!("    pulled at {:.0} {:.0} {:.0} by {}; {:.1} ms a frame, {slow:.1} at worst, {fast:.1} m/s, still after {:.1} s, {left:.2} mm from where it was", still[v].x * 1e3, still[v].y * 1e3, still[v].z * 1e3, out.join(", "), all / 1440.0, rest as f32 / 60.0);
     }
 }
 fn main() {

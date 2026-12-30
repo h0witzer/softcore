@@ -148,6 +148,7 @@ works in the same view as dragging a jointed part, with no command to start.
 - **The hand is only so strong.** It gets the measure of its strength from the part: at each place, how far that
   place gives. So a thin cable and a stiff spring both come after the pointer, and neither is pulled out of shape
   by a pointer at the other side of the screen.
+- A press up to 6 points beside the part counts too, unless something is in front. A coil spring is mostly gaps.
 - To move the mechanism, drag a stiff part.
 
 Checked on the balanced arm's ten soft parts of seven kinds, each pulled at 3 places, 6 ways and 4 distances up
@@ -155,6 +156,10 @@ to half a meter: a boot gives up to 28 mm, a fingertip 48, a spring 13 to 21 and
 one goes back: the boots and springs exactly and within a second, a finger within 0.6 mm (it lies against the
 ball), the cables within 1.2 mm after swinging for 3 to 10 seconds. Should a part ever move faster than a
 kilometer a second it starts over, straight, instead of flying off.
+
+In the app, a cable, both boots, a finger and a lower spring were pulled for 400 frames each: 96 to 99 frames a
+second, the screen's own limit. The joints read the same before, during and after, and seven seconds after it
+is let go each part is back where it was, to the pixel.
 
 ### Contact
 
@@ -540,6 +545,9 @@ them soft comes after 7.
 ## Known limits of the first version
 
 - Drawings and STEP show the part straight.
+- Pulled hard by hand, a boot lets the arm inside it show through, by up to about 2 mm. A contact set stops that,
+  at 7 to 25 ms a frame while it is pulled and up to 180 for single ones, and the base boot then never quite comes
+  to rest. The arm's boots have none.
 - A cable that can fold to either side may come up on the other side after the design is opened again,
   because its shape is not saved.
 - If a study is scrubbed quickly, the held ends are moved along the way in small steps, so the soft
