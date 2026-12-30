@@ -36,7 +36,7 @@ fn main() {
         soft.shape(&mut verts, &mut normals);
         let ms = tick.elapsed().as_secs_f64() * 1e3;
         if moves { slow = slow.max(ms); all += ms; frames += 1; }
-        let d = soft.deepest();
+        let d = soft.deepest_in(1);
         if t > 0.1 { deep = deep.max(d); }
         if frame % 30 == 29 {
             let tip = verts.iter().zip(&straight).map(|(a, b)| (*a - *b - at.1).len()).fold(0.0, f32::max);

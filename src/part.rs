@@ -217,12 +217,13 @@ impl Soft {
     pub fn behind(&self, to: &[Place]) -> bool {
         self.world.rigids[..self.held].iter().zip(to).any(|(r, b)| (b.1 - r.pos).len() > 1e-3 * self.part.size || b.0.times(r.q.conj()).v.len() > 1e-3)
     }
-    /// How deep any point of the shown mesh is in a stiff part, m: what is left of the overlap.
-    pub fn deepest(&self) -> f32 {
+    /// The same as [`Soft::go`], touching nothing: to see what contact changes.
+    pub fn drift(&mut self, to: &[Place], seconds: f32) -> bool { self.there = true; self.go(to, seconds) }
+    /// How deep any point of the shown mesh is in stiff part `k` (the holds first), m.
+    pub fn deepest_in(&self, k: usize) -> f32 {
         let mut verts = vec![];
         self.world.pose(&self.skin, &mut verts);
-        let parts = self.world.rigids.iter().filter(|r| r.collides);
-        parts.flat_map(|r| verts.iter().map(move |v| -r.distance(*v).0)).fold(0.0, f32::max)
+        self.world.rigids.get(k).filter(|r| r.shape.is_some()).map_or(0.0, |r| verts.iter().map(|v| -r.distance(*v).0).fold(0.0, f32::max))
     }
     /// How fast its fastest slice goes, m/s.
     pub fn speed(&self) -> f64 { self.world.chains[0].speed() }
