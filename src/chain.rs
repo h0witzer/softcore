@@ -161,6 +161,8 @@ impl Chain {
         Chain { felt, slices, wide, joined, beside: vec![], hold: vec![[0.0; 6]; n], rubs: false, deep: 0.0, sat, q: vec![q; n], v: vec![[0.0; 3]; n], spin: vec![[0.0; 3]; n], ends, strain: vec![[0.0; 6]; n - 1], load: vec![[0.0; 6]; n - 1], loss: 0.001, before: None, x, made }
     }
     pub fn frames(&self) -> usize { self.x.len() }
+    /// Forgets what is beside it: other parts can be touched now than before.
+    pub(crate) fn forget(&mut self) { self.beside.clear(); }
     /// How fast its fastest frame moves, m/s.
     pub fn speed(&self) -> f64 { self.v.iter().map(|v| dot(*v, *v).sqrt()).fold(0.0, f64::max) }
     /// Joint `i` now: its middle, its axes, and how far it is stretched and turned in them.

@@ -35,7 +35,7 @@ fn main() {
     let formula = (steel.young / (2.0 * (1.0 + steel.poisson))) as f32 * wire.powi(4) / (8.0 * dia.powi(3) * turns);
     let room = high - wire * (turns + 1.0);
     println!("formula {:.1} N/mm, room to squash about {:.1} mm", formula * 1e-3, room * 1e3);
-    let mut soft = Soft::new(part, (Quat::ID, V3::ZERO));
+    let mut soft = Soft::new(part, (Quat::ID, V3::ZERO), 2);
     let (mut verts, mut normals, mut t0) = (vec![], vec![], 0.0f32);
     let (mut slow, mut all, mut frames, mut rest) = (0.0f64, 0.0, 0, None);
     for frame in 0..(60 * 7) {

@@ -6,8 +6,11 @@
 //! A hold is told as the place **the whole straight part would have if that hold alone held it**.
 //! So an application needs to know nothing about ends, axes or lengths: with every hold at one
 //! place the part is straight, and it bends by as much as they differ.
+//!
+//! It touches the stiff parts it is given ([`Soft::among`]), each by its own mesh. It gives way to
+//! them; they never do.
 use crate::fine::{thickness, Fine, Measured, P3};
-use crate::{Mesh, Quat, Rigid, Skin, World, V3};
+use crate::{Mesh, Quat, Rigid, Skin, Solid, World, V3};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -153,46 +156,73 @@ const MOST: f32 = 1.0 / 30.0;
 /// A part run live.
 pub struct Soft {
     pub part: Arc<Straight>,
-    world: World, skin: Skin,
+    /// What holds it, then the other stiff parts it can touch.
+    world: World, held: usize, skin: Skin,
     /// For how long it has been still, s.
     still: f32,
+    /// Whether it has been where its holds have it: until then it touches nothing.
+    there: bool,
 }
 impl Soft {
-    /// The part straight, where its first hold has it. The others start there too, and go to their
-    /// own places from the first [`Soft::go`] on.
-    pub fn new(part: Arc<Straight>, first: Place) -> Soft {
+    /// The part straight, where its first hold has it, with nothing around it. The other holds
+    /// start there too, and go to their own places from the first [`Soft::go`] on.
+    pub fn new(part: Arc<Straight>, first: Place, holds: usize) -> Soft { Soft::among(part, first, &vec![None; holds], &[]) }
+    /// The same among stiff parts it can touch. `holds` has for each hold the shape of the part that
+    /// holds it, in the coordinates of the straight part as that hold has it; `others` the shapes
+    /// of stiff parts that do not hold it, each in its own.
+    pub fn among(part: Arc<Straight>, first: Place, holds: &[Option<Arc<Solid>>], others: &[Arc<Solid>]) -> Soft {
         let mut world = World::new();
-        let ends = [0, 1].map(|_| { let mut r = Rigid::driven(first.1, V3::ZERO, 0.0).ghost(); r.q = first.0; Some(world.add_part(r)) });
+        for shape in holds.iter().cloned().chain(others.iter().cloned().map(Some)) {
+            let mut r = Rigid::driven(first.1, V3::ZERO, 0.0).ghost();
+            (r.q, r.shape) = (first.0, shape);
+            world.add_part(r);
+        }
+        let ends = [0, 1].map(|e| (e < holds.len()).then_some(e));
         let skin = world.add_chain(part.made.clone(), first, ends);
-        Soft { part, world, skin, still: 0.0 }
+        Soft { part, world, held: holds.len(), skin, still: 0.0, there: false }
     }
-    /// `seconds` go by, in which what holds it goes to `to`. Whether it still moves.
+    /// `seconds` go by, in which what holds it, and then the other parts, go to `to`. Whether it
+    /// still moves.
     pub fn go(&mut self, to: &[Place], seconds: f32) -> bool {
         let seconds = seconds.clamp(0.0, MOST);
+        // the others count once it is there, so until then they need no way of their own
+        if !self.there { for (r, b) in self.world.rigids.iter_mut().zip(to).skip(self.held) { (r.q, r.pos) = *b; } }
         let from: Vec<Place> = self.world.rigids.iter().map(|r| (r.q, r.pos)).collect();
         // a jump is walked: a quarter of the part's size in a sixtieth of a second at most
         let most = 0.25 * self.part.size * seconds * 60.0;
-        let to: Vec<Place> = from.iter().zip(to).map(|(a, b)| {
+        let next: Vec<Place> = from.iter().zip(to).map(|(a, b)| {
             let (way, turn) = ((b.1 - a.1).len(), 2.0 * b.0.times(a.0.conj()).v.len().min(1.0).asin());
             let part = (most / way.max(1e-9)).min(0.2 * seconds * 60.0 / turn.max(1e-9)).min(1.0);
             (a.0.blend(b.0, part), a.1.lerp(b.1, part))
         }).collect();
-        let moved = from.iter().zip(&to).any(|(a, b)| (b.1 - a.1).len() > 1e-6 * self.part.size || (b.0.times(a.0.conj())).v.len() > 1e-6);
+        let moved = from.iter().zip(&next).any(|(a, b)| (b.1 - a.1).len() > 1e-6 * self.part.size || (b.0.times(a.0.conj())).v.len() > 1e-6);
         if !moved && self.still > 0.4 { return false; }
         let n = ((seconds * 60.0 * STEPS as f32).ceil() as usize).max(1);
         for k in 1..=n {
             let s = k as f32 / n as f32;
-            self.world.step(seconds / n as f32, |r| for (r, (a, b)) in r.iter_mut().zip(from.iter().zip(&to)) { r.pos = a.1.lerp(b.1, s); r.q = a.0.blend(b.0, s); });
+            self.world.step(seconds / n as f32, |r| for (r, (a, b)) in r.iter_mut().zip(from.iter().zip(&next)) { r.pos = a.1.lerp(b.1, s); r.q = a.0.blend(b.0, s); });
+        }
+        if !self.there && !self.behind(to) {
+            self.there = true;
+            for r in &mut self.world.rigids { r.collides = r.shape.is_some(); }
+            self.world.chains[0].forget();
         }
         let fast = self.world.chains[0].speed();
         self.still = if moved || fast > f64::from(0.02 * self.part.size) { 0.0 } else { self.still + seconds };
         true
     }
     /// Where what holds it is now, on the way to where it was told to go.
-    pub fn holds(&self) -> Vec<Place> { self.world.rigids.iter().map(|r| (r.q, r.pos)).collect() }
+    pub fn holds(&self) -> Vec<Place> { self.world.rigids[..self.held].iter().map(|r| (r.q, r.pos)).collect() }
     /// Whether what holds it has not arrived at `to` yet.
     pub fn behind(&self, to: &[Place]) -> bool {
-        self.world.rigids.iter().zip(to).any(|(r, b)| (b.1 - r.pos).len() > 1e-3 * self.part.size || b.0.times(r.q.conj()).v.len() > 1e-3)
+        self.world.rigids[..self.held].iter().zip(to).any(|(r, b)| (b.1 - r.pos).len() > 1e-3 * self.part.size || b.0.times(r.q.conj()).v.len() > 1e-3)
+    }
+    /// How deep any point of the shown mesh is in a stiff part, m: what is left of the overlap.
+    pub fn deepest(&self) -> f32 {
+        let mut verts = vec![];
+        self.world.pose(&self.skin, &mut verts);
+        let parts = self.world.rigids.iter().filter(|r| r.collides);
+        parts.flat_map(|r| verts.iter().map(move |v| -r.distance(*v).0)).fold(0.0, f32::max)
     }
     /// How fast its fastest slice goes, m/s.
     pub fn speed(&self) -> f64 { self.world.chains[0].speed() }
