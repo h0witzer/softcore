@@ -4,6 +4,7 @@
 //! A hold is "x,y,z" on a flat face that is held, or "x,y,z,r": what lies within r of the point.
 //! Each line of the motion is a sixtieth of a second: for each hold, where it has the whole part,
 //! then where each stiff part is, as qx qy qz qw x y z (mm).
+//! With one line only it stays there and is pulled by hand instead, at three places and every way.
 use softcore::part::{Place, Soft, Straight, Stuff};
 use softcore::{v3, Mesh, Quat, Solid, V3};
 use std::sync::Arc;
@@ -34,6 +35,32 @@ fn held(m: &Mesh, hold: &str) -> Vec<u32> {
     let near = m.tris.iter().filter(|t| off(t).0 < 2e-5).min_by(|a, b| off(a).1.total_cmp(&off(b).1)).map(way).unwrap_or(V3::Z);
     (0..m.tris.len() as u32).filter(|t| { let t = &m.tris[*t as usize]; way(t).dot(near) > 0.999 && off(t).0 < 2e-5 }).collect()
 }
+/// Pulls a part at three places along it, each of six ways and by up to its whole size, and lets go.
+fn by_hand(s: &mut Soft, step: &mut dyn FnMut(&mut Soft) -> bool) {
+    let size = { let (lo, hi) = { let (mut v, mut n) = (vec![], vec![]); s.shape(&mut v, &mut n); v.iter().fold((v[0], v[0]), |(a, b), p| (v3(a.x.min(p.x), a.y.min(p.y), a.z.min(p.z)), v3(b.x.max(p.x), b.y.max(p.y), b.z.max(p.z)))) }; (hi - lo).len() };
+    let look = |s: &Soft| { let (mut v, mut n) = (vec![], vec![]); s.shape(&mut v, &mut n); v };
+    let still = look(s);
+    let place = |along: f32| (still.len() as f32 * along) as usize;
+    for along in [0.25, 0.5, 0.8] {
+        let (v, mut out, mut slow, mut fast, mut left, mut rest) = (place(along), vec![], 0.0f64, 0.0f64, 0.0f32, 0);
+        for far in [0.03, 0.1, 0.3, 1.0] {
+            let mut came = [0.0f32; 2];
+            for way in [V3::X, V3::X * -1.0, V3::Y, V3::Y * -1.0, V3::Z, V3::Z * -1.0] {
+                for f in 0..60 {
+                    s.pull(Some((v, still[v] + way * (size * far * (f as f32 / 15.0).min(1.0)))));
+                    let t = Instant::now(); step(s); slow = slow.max(t.elapsed().as_secs_f64() * 1e3);
+                }
+                let d = (look(s)[v] - still[v]).dot(way) * 1e3;
+                came = [if came[0] == 0.0 { d } else { came[0].min(d) }, came[1].max(d)];
+                s.pull(None);
+                for f in 0..600 { let on = step(s); fast = fast.max(s.speed()); if !on { rest = rest.max(f); break; } if f == 599 { rest = 600; } }
+                left = left.max(look(s).iter().zip(&still).map(|(a, b)| (*a - *b).len()).fold(0.0, f32::max) * 1e3);
+            }
+            out.push(format!("{:.0} mm: {:.1} to {:.1}", size * far * 1e3, came[0], came[1]));
+        }
+        println!("    pulled at {:.0} {:.0} {:.0} by {}; {slow:.1} ms at worst, {fast:.1} m/s, still after {:.1} s, {left:.2} mm from where it was", still[v].x * 1e3, still[v].y * 1e3, still[v].z * 1e3, out.join(", "), rest as f32 / 60.0);
+    }
+}
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let cut = a.iter().position(|s| s == "-" || s == "~").unwrap_or(a.len());
@@ -51,6 +78,7 @@ fn main() {
         let mut s = Soft::among(part.clone(), motion[0][0], &vec![None; on.len()], &shapes);
         let step = |s: &mut Soft, to: &[Place]| if touches { s.go(to, 1.0 / 60.0) } else { s.drift(to, 1.0 / 60.0) };
         for _ in 0..600 { if !step(&mut s, &motion[0]) { break; } }
+        if motion.len() == 1 { by_hand(&mut s, &mut |s| step(s, &motion[0])); continue; }
         let (mut slow, mut all, mut deep) = (0.0f64, 0.0, vec![(0.0f32, 0usize); stiff.len()]);
         for (f, to) in motion.iter().enumerate() {
             let t = Instant::now();

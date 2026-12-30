@@ -154,6 +154,11 @@ const STEPS: usize = 16;
 /// The longest a soft part is run for in one go: a stall of the application is not made up for.
 const MOST: f32 = 1.0 / 30.0;
 
+/// How many times as strong as the part a hand is, and how far it takes a place of it at most, in
+/// lengths of the way from there to the nearest end that is held.
+const STRONG: f64 = 4.0;
+const FAR: f64 = 1.0;
+
 /// A part run live.
 pub struct Soft {
     pub part: Arc<Straight>,
@@ -163,6 +168,8 @@ pub struct Soft {
     still: f32,
     /// Whether it has been where its holds have it: until then it touches nothing.
     there: bool,
+    /// What a hand has hold of and pulls to where, and whether that is news.
+    hand: Option<(usize, V3)>, news: bool,
 }
 impl Soft {
     /// The part straight, where its first hold has it, with nothing around it. The other holds
@@ -180,7 +187,7 @@ impl Soft {
         }
         let ends = [0, 1].map(|e| (e < holds.len()).then_some(e));
         let skin = world.add_chain(part.made.clone(), first, ends);
-        Soft { part, world, held: holds.len(), skin, still: 0.0, there: false }
+        Soft { part, world, held: holds.len(), skin, still: 0.0, there: false, hand: None, news: false }
     }
     /// `seconds` go by, in which what holds it, and then the other parts, go to `to`. Whether it
     /// still moves.
@@ -197,6 +204,7 @@ impl Soft {
             (a.0.blend(b.0, part), a.1.lerp(b.1, part))
         }).collect();
         let moved = from.iter().zip(&next).any(|(a, b)| (b.1 - a.1).len() > 1e-6 * self.part.size || (b.0.times(a.0.conj())).v.len() > 1e-6);
+        let moved = std::mem::take(&mut self.news) || moved;
         if !moved && self.still > 0.4 { return false; }
         let n = ((seconds * 60.0 * STEPS as f32).ceil() as usize).max(1);
         for k in 1..=n {
@@ -209,8 +217,28 @@ impl Soft {
             self.world.chains[0].forget();
         }
         let fast = self.world.chains[0].speed();
+        // Beyond what it can work out: it starts over straight, free of the hand, rather than be lost.
+        if !(fast < 1000.0) {
+            let holds: Vec<_> = self.world.rigids.iter().map(|r| r.shape.clone()).collect();
+            let others: Vec<_> = holds[self.held..].iter().flatten().cloned().collect();
+            *self = Soft::among(self.part.clone(), to.first().copied().unwrap_or(from[0]), &holds[..self.held], &others);
+            return true;
+        }
         self.still = if moved || fast > f64::from(0.02 * self.part.size) { 0.0 } else { self.still + seconds };
         true
+    }
+    /// A hand has hold of vertex `v` of the shown mesh and pulls it to a point (m), or lets go. It is
+    /// a few times as strong as the part is there, so that a stiff boot comes along as a cable does,
+    /// and never pulls harder than moves it there by about as far as the nearest end that is
+    /// held is away: however far the pointer goes, nothing is torn. What holds the part feels nothing of it.
+    pub fn pull(&mut self, hand: Option<(usize, V3)>) {
+        if hand == self.hand { return; }
+        self.world.grab = hand.and_then(|(v, to)| Some((self.world.handle(&self.skin, v)?, to)));
+        if let Some((v, _)) = hand.filter(|(v, _)| self.hand.is_none_or(|h| h.0 != *v)) {
+            let c = &self.world.chains[0];
+            self.world.grasp = Some((STRONG / c.give(v).max(1e-9), FAR * c.from_end(v).min(f64::from(self.part.size)) / STRONG));
+        }
+        (self.hand, self.news) = (hand, true);
     }
     /// Where what holds it is now, on the way to where it was told to go.
     pub fn holds(&self) -> Vec<Place> { self.world.rigids[..self.held].iter().map(|r| (r.q, r.pos)).collect() }

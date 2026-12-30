@@ -35,6 +35,21 @@ fn p3(v: V3) -> P3 { [v.x as f64, v.y as f64, v.z as f64] }
 fn v3f(p: P3) -> V3 { crate::v3(p[0] as f32, p[1] as f32, p[2] as f32) }
 fn quat(q: Quat) -> Q { [q.v.x as f64, q.v.y as f64, q.v.z as f64, q.w as f64] }
 
+/// A hand pulls a vertex to a point: a spring, N/m, that never pulls harder than when the point is `far` away, m.
+#[derive(Clone, Copy)]
+pub(crate) struct Hand { pub vert: usize, pub to: V3, pub strength: f64, pub far: f64 }
+
+/// The frames that are held stay where they are, whatever the others do.
+fn fasten<const N: usize>(held: &[bool], diag: &mut [M6], low: &mut [M6], rhs: &mut [[[f64; N]; 6]]) {
+    let n = held.len();
+    for i in 0..n { if held[i] {
+        diag[i] = std::array::from_fn(|a| std::array::from_fn(|b| if a == b { 1.0 } else { 0.0 }));
+        rhs[i] = [[0.0; N]; 6];
+        low[i] = [[0.0; 6]; 6];
+        if i + 1 < n { low[i + 1] = [[0.0; 6]; 6]; }
+    } }
+}
+
 /// A live part. Positions and turns are those of its frames; a turn is counted from the part as
 /// it was modeled.
 pub struct Chain {
@@ -164,7 +179,7 @@ impl Chain {
     /// Forgets what is beside it: other parts can be touched now than before.
     pub(crate) fn forget(&mut self) { self.beside.clear(); }
     /// How fast its fastest frame moves, m/s.
-    pub fn speed(&self) -> f64 { self.v.iter().map(|v| dot(*v, *v).sqrt()).fold(0.0, f64::max) }
+    pub fn speed(&self) -> f64 { self.v.iter().map(|v| dot(*v, *v).sqrt()).fold(0.0, |a, b| if a.is_nan() || a >= b { a } else { b }) }
     /// Joint `i` now: its middle, its axes, and how far it is stretched and turned in them.
     fn joint(&self, i: usize) -> (P3, M3, [f64; 6]) {
         let m = &self.made;
@@ -458,8 +473,44 @@ impl Chain {
         for i in 0..n { for r in 0..6 { shift[i][r] = (0..m).map(|c| moves[c / 4][i][r][c % 4] * push[c]).sum::<f64>() + (0..along.len()).map(|c| slid[c / 4][i][r][c % 4] * drag[c]).sum::<f64>(); } }
         (shift, hold, push.iter().any(|p| *p > 0.0), (0..m).any(|c| push[c] > 0.0 && own(c)).then_some(deep))
     }
-    /// One step of `h` seconds. `grab` pulls a vertex to a point, as `HAND` has it.
-    pub(crate) fn step(&mut self, h: f64, gravity: V3, keep: f64, parts: &[Rigid], grab: Option<(usize, V3)>) {
+    /// Puts joint `i`'s stiffness, `more` times, between its two frames.
+    fn tie(&self, i: usize, ways: &[M6; 2], more: f64, diag: &mut [M6], low: &mut [M6]) {
+        let k = &self.made.stiff[i];
+        let stiff: [M6; 2] = std::array::from_fn(|j| std::array::from_fn(|a| std::array::from_fn(|b| more * (0..6).map(|c| k[a][c] * ways[j][c][b]).sum::<f64>())));
+        for j in 0..2 { for a in 0..6 { for b in 0..6 { diag[i + j][a][b] += (0..6).map(|c| ways[j][c][a] * stiff[j][c][b]).sum::<f64>(); } } }
+        for a in 0..6 { for b in 0..6 { low[i + 1][a][b] = (0..6).map(|c| ways[1][c][a] * stiff[0][c][b]).sum(); } }
+    }
+    /// How moves of the two frames beside vertex `v` move it, and the first of them.
+    fn on_vertex(&self, v: usize) -> Option<(usize, [[[f64; 6]; 3]; 2])> {
+        let &(j, s, _, _) = self.made.verts.get(v)?;
+        let (j, at) = (j as usize, p3(self.vertex(v)));
+        Some((j, [(0, 1.0 - s), (1, s)].map(|(k, share)| {
+            let arm = sub(at, self.x[j + k]);
+            let mut w = [[0.0; 6]; 3];
+            for c in 0..3 { let mut u = [0.0; 3]; u[c] = 1.0; let t = cross(u, arm); for a in 0..3 { w[a][c] = share * u[a]; w[a][c + 3] = share * t[a]; } }
+            w
+        })))
+    }
+    /// How far vertex `v` is from the nearest end that is held, on the straight part, m.
+    pub(crate) fn from_end(&self, v: usize) -> f64 {
+        let (m, Some(at)) = (&self.made.mid, self.made.verts.get(v)) else { return 0.0 };
+        let on: P3 = std::array::from_fn(|a| m[at.0 as usize][a] * (1.0 - at.1) + m[at.0 as usize + 1][a] * at.1);
+        self.ends.iter().zip([0, m.len() - 1]).filter(|(e, _)| e.is_some()).map(|(_, i)| { let d = sub(on, m[i]); dot(d, d).sqrt() }).fold(f64::INFINITY, f64::min)
+    }
+    /// How far vertex `v` gives way to a pull of 1 N, the way it gives most, as the part is bent now, m.
+    pub(crate) fn give(&self, v: usize) -> f64 {
+        let n = self.x.len();
+        let Some((j, ways)) = self.on_vertex(v) else { return 0.0 };
+        let (mut diag, mut low, mut go) = (vec![[[0.0; 6]; 6]; n], vec![[[0.0; 6]; 6]; n], vec![[[0.0; 3]; 6]; n]);
+        for i in 0..n - 1 { let (at, r, _) = self.joint(i); self.tie(i, &Self::ways(&self.x, i, at, &r), 1.0, &mut diag, &mut low); }
+        for k in 0..2 { for a in 0..6 { for c in 0..3 { go[j + k][a][c] = ways[k][c][a]; } } }
+        let held: Vec<bool> = (0..n).map(|i| (i == 0 && self.ends[0].is_some()) || (i == n - 1 && self.ends[1].is_some())).collect();
+        fasten(&held, &mut diag, &mut low, &mut go);
+        Blocks::new(&diag, &low).solve(&mut go);
+        (0..3).map(|c| (0..3).map(|b| (0..2).map(|k| (0..6).map(|a| ways[k][b][a] * go[j + k][a][c]).sum::<f64>()).sum::<f64>().powi(2)).sum::<f64>().sqrt()).fold(0.0, f64::max)
+    }
+    /// One step of `h` seconds, with a hand on it or none.
+    pub(crate) fn step(&mut self, h: f64, gravity: V3, keep: f64, parts: &[Rigid], grab: Option<Hand>) {
         let n = self.x.len();
         let start = self.carrying();
         let was_q = self.q.clone();
@@ -515,41 +566,23 @@ impl Chain {
                 let f: [f64; 6] = std::array::from_fn(|a| (0..6).map(|b| k[a][b] * ask[b]).sum());
                 let (push, twist) = (on(&r, [f[0], f[1], f[2]]), on(&r, [f[3], f[4], f[5]]));
                 let ways = Self::ways(&self.x, i, at, &r);
-                let stiff: [M6; 2] = std::array::from_fn(|j| std::array::from_fn(|a| std::array::from_fn(|b| (1.0 + ahead) * (0..6).map(|c| k[a][c] * ways[j][c][b]).sum::<f64>())));
+                self.tie(i, &ways, 1.0 + ahead, &mut diag, &mut low);
                 for j in 0..2 {
                     let s = if j == 0 { 1.0 } else { -1.0 };
                     let t = add(twist, cross(sub(at, self.x[i + j]), push));
                     for a in 0..3 { rhs[i + j][a][0] += s * push[a]; rhs[i + j][a + 3][0] += s * t[a]; }
-                    for a in 0..6 { for b in 0..6 { diag[i + j][a][b] += (0..6).map(|c| ways[j][c][a] * stiff[j][c][b]).sum::<f64>(); } }
                 }
-                for a in 0..6 { for b in 0..6 { low[i + 1][a][b] = (0..6).map(|c| ways[1][c][a] * stiff[0][c][b]).sum(); } }
             }
-            if let Some((v, to)) = grab { if let Some(&(j, s, _, _)) = self.made.verts.get(v) {
-                let j = j as usize;
-                let at = p3(self.vertex(v));
-                let d = sub(p3(to), at);
-                let far = f64::from(crate::solve::HAND.1);
+            if let Some(Hand { vert, to, strength, far }) = grab { if let Some((j, ways)) = self.on_vertex(vert) {
+                let d = sub(p3(to), p3(self.vertex(vert)));
                 let d = mul(d, far / dot(d, d).sqrt().max(far));
-                let share = [1.0 - s, s];
-                let ways: [[[f64; 6]; 3]; 2] = std::array::from_fn(|k| {
-                    let arm = sub(at, self.x[j + k]);
-                    let mut w = [[0.0; 6]; 3];
-                    for c in 0..3 { let mut u = [0.0; 3]; u[c] = 1.0; let t = cross(u, arm); for a in 0..3 { w[a][c] = share[k] * u[a]; w[a][c + 3] = share[k] * t[a]; } }
-                    w
-                });
-                const PULL: f64 = crate::solve::HAND.0 as f64;
                 for k in 0..2 { for a in 0..6 {
-                    rhs[j + k][a][0] += PULL * (0..3).map(|c| ways[k][c][a] * d[c]).sum::<f64>();
-                    for b in 0..6 { diag[j + k][a][b] += PULL * (0..3).map(|c| ways[k][c][a] * ways[k][c][b]).sum::<f64>(); }
+                    rhs[j + k][a][0] += strength * (0..3).map(|c| ways[k][c][a] * d[c]).sum::<f64>();
+                    for b in 0..6 { diag[j + k][a][b] += strength * (0..3).map(|c| ways[k][c][a] * ways[k][c][b]).sum::<f64>(); }
                 } }
-                for a in 0..6 { for b in 0..6 { low[j + 1][a][b] += PULL * (0..3).map(|c| ways[1][c][a] * ways[0][c][b]).sum::<f64>(); } }
+                for a in 0..6 { for b in 0..6 { low[j + 1][a][b] += strength * (0..3).map(|c| ways[1][c][a] * ways[0][c][b]).sum::<f64>(); } }
             } }
-            for i in 0..n { if held[i] {
-                diag[i] = std::array::from_fn(|a| std::array::from_fn(|b| if a == b { 1.0 } else { 0.0 }));
-                rhs[i] = [[0.0]; 6];
-                low[i] = [[0.0; 6]; 6];
-                if i + 1 < n { low[i + 1] = [[0.0; 6]; 6]; }
-            } }
+            fasten(&held, &mut diag, &mut low, &mut rhs);
             let blocks = Blocks::new(&diag, &low);
             let mut most = 0.0f64;
             blocks.solve(&mut rhs);

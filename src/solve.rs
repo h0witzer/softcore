@@ -124,6 +124,8 @@ pub struct World {
     pins: Vec<(u32, usize, V3)>, clamps: Vec<(u32, usize, Quat)>,
     /// A point pulled towards a target (the pointer).
     pub grab: Option<(Grip, V3)>,
+    /// How strong the hand is on a measured part and how far off it pulls hardest, where that is not as [`HAND`] has it.
+    pub(crate) grasp: Option<(f64, f64)>,
     /// Where the hand is on its way to the pointer.
     hand: Option<V3>,
     /// How hard soft bodies press on each part in the last step, N.
@@ -283,7 +285,8 @@ impl World {
         let pulled = self.grab.map(|(g, to)| { let at = self.hand.unwrap_or_else(|| self.held_at(g)); let way = to - at; (g, at + way * (HAND.2 * h / way.len().max(1e-9)).min(1.0)) });
         self.hand = pulled.map(|p| p.1);
         for (i, c) in self.chains.iter_mut().enumerate() {
-            let grab = pulled.and_then(|(g, to)| match g { Grip::Chain { chain, vert } if chain == i => Some((vert, to)), _ => None });
+            let (strength, far) = self.grasp.unwrap_or((f64::from(HAND.0), f64::from(HAND.1)));
+            let grab = pulled.and_then(|(g, to)| match g { Grip::Chain { chain, vert } if chain == i => Some(crate::chain::Hand { vert, to, strength, far }), _ => None });
             c.step(h as f64, self.gravity, keep as f64, &self.rigids, grab);
         }
         for i in 0..self.x.len() {

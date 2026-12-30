@@ -113,3 +113,30 @@ fn a_pulled_spring_stays_on_its_side_of_a_thin_edge() {
     println!("into the plate {:.2} mm at most; the wire crosses {:.2} mm above its edge; moving {:.0} mm/s", deep * 1e3, (under - edge) * 1e3, w.chains[0].speed() * 1e3);
     assert!(deep < 0.25e-3 && under > edge - 0.1e-3 && under < edge + 5e-3 && w.chains[0].speed() < 0.05);
 }
+
+/// A rubber bar held at both ends comes after a hand that pulls it aside, wherever the hand has it
+/// and however far it goes, and is back where it was once let go.
+#[test]
+fn a_part_pulled_by_hand_comes_along_and_goes_back() {
+    use softcore::part::{Soft, Straight, Stuff};
+    let bar = Mesh::cuboid(v3(0.05, 0.006, 0.006));
+    let end = |x: f32| -> Vec<u32> { (0..bar.tris.len() as u32).filter(|t| bar.tris[*t as usize].iter().all(|i| (bar.verts[*i as usize].x - x).abs() < 1e-6)).collect() };
+    let part = Straight::measure(&bar, Stuff { young: 3e6, poisson: 0.45, density: 1100.0 }, &[end(-0.05), end(0.05)], 3000.0).expect("a bar held at both ends");
+    let at = [(Quat::ID, V3::ZERO); 2];
+    let mut s = Soft::new(std::sync::Arc::new(part), at[0], 2);
+    let look = |s: &Soft| { let (mut v, mut n) = (vec![], vec![]); s.shape(&mut v, &mut n); v };
+    let settle = |s: &mut Soft| (0..900).any(|_| !s.go(&at, FRAME));
+    assert!(settle(&mut s));
+    let still = look(&s);
+    let off = |v: &[V3]| v.iter().zip(&still).map(|(a, b)| (*a - *b).len()).fold(0.0, |a: f32, b| if b.is_nan() { b } else { a.max(b) });
+    let near = |x: f32| (0..still.len()).min_by(|a, b| (still[*a].x - x).abs().total_cmp(&(still[*b].x - x).abs())).unwrap_or(0);
+    for (x, far, least, most) in [(0.0, 0.01, 0.007, 0.0105), (0.0, 0.5, 0.012, 0.05), (-0.045, 0.5, 0.0005, 0.02), (0.045, 0.5, 0.0005, 0.02)] {
+        let v = near(x);
+        for _ in 0..60 { s.pull(Some((v, still[v] + V3::Y * far))); s.go(&at, FRAME); }
+        let came = (look(&s)[v] - still[v]).y;
+        println!("pulled at {:.0} mm by {:.0} mm: came {:.1} mm, no point farther than {:.1}", x * 1e3, far * 1e3, came * 1e3, off(&look(&s)) * 1e3);
+        assert!(came > least && off(&look(&s)) < most, "{came}");
+        s.pull(None);
+        assert!(settle(&mut s) && off(&look(&s)) < 2e-4, "{}", off(&look(&s)));
+    }
+}

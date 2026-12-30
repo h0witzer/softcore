@@ -138,6 +138,24 @@ boot over a wrist, the wrist needs its own joint inside the boot.
 - Pictures and motion study animations show the bent shape. STEP files and drawings show the straight
   part, so there it can stick out through its neighbors. The export says so.
 
+### Pulling a soft part
+
+Press on a soft part and drag: that part bends after the pointer. Let go, and it swings back and settles. It
+works in the same view as dragging a jointed part, with no command to start.
+
+- Its ends stay where their joints hold them. The joints do not move, because a soft part moves nothing.
+- The design stays as it is: nothing is saved and there is nothing to undo. Escape lets go.
+- **The hand is only so strong.** It gets the measure of its strength from the part: at each place, how far that
+  place gives. So a thin cable and a stiff spring both come after the pointer, and neither is pulled out of shape
+  by a pointer at the other side of the screen.
+- To move the mechanism, drag a stiff part.
+
+Checked on the balanced arm's ten soft parts of seven kinds, each pulled at 3 places, 6 ways and 4 distances up
+to half a meter: a boot gives up to 28 mm, a fingertip 48, a spring 13 to 21 and a cable about 120. Let go, every
+one goes back: the boots and springs exactly and within a second, a finger within 0.6 mm (it lies against the
+ball), the cables within 1.2 mm after swinging for 3 to 10 seconds. Should a part ever move faster than a
+kilometer a second it starts over, straight, instead of flying off.
+
 ### Contact
 
 Contact sets keep their meaning: these parts touch and do not pass through each other. Today a
@@ -366,11 +384,11 @@ ball held by friction alone.
 ### Before the crate can move
 
 - Units become mm at its boundary, as in `crates/dynamics`.
-- Its own small maths module goes. It uses the app's vectors.
+- Its own small math module goes. It uses the app's vectors.
 - It meets the workspace lints (no unwrap, no panic, checked input, limits on every size). It already
   has no unsafe code, and it already runs in a browser. Only the cloth's crate has a dependency that
   matters, `wgpu`, and the app has that already.
-- It gets SolidCraft's licence, MIT or Apache-2.0.
+- It gets SolidCraft's license, MIT or Apache-2.0.
 
 ## In the app
 
