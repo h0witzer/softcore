@@ -21,6 +21,15 @@ Measured with the shock (steel wire 7.8 mm, 6 turns, 136 mm free height, 10,780 
 frames a second while the rod is pulled, which is the screen's own limit; nothing used at rest; the spring 14
 to 16 % stiffer than the formula; 3.4 s of measuring when the part is made soft.
 
+Two more assemblies run through the same door with nothing changed in it, 2026-12-30:
+
+- A shift lever in a ball joint with a rubber boot of six folds (wall 1.6 mm, 4 MPa). It leans and twists with the
+  lever. From about 24 degrees the folds on the tight side touch; at 30 the lowest one goes into the housing, for
+  want of contact.
+- A hydraulic hose (13 mm outside, 6.5 mm bore, 245 mm, 25 MPa) across the elbow of an arm. It is modeled
+  straight, standing out of its lower fitting; the joint to the upper fitting bends it round. The elbow goes from
+  -90 to 40 degrees.
+
 Not there yet:
 
 - More than two holds, contact in the app, a saved measurement (it is worked out again each time the design
