@@ -206,35 +206,48 @@ written yet: today the caller makes it.
 
 ### Cloth
 
-A flat piece is laid out on a grid along its grain and cut exactly to its outline.
+A flat piece is laid out on a grid along its grain and cut exactly to its outline. From there it runs on the
+**graphics card**, in a crate of its own (`gpu/`).
 
-- **Threads.** Each warp and weft thread runs from edge to edge and is solved in one go. Fabric does not
-  stretch like rubber, however fine the grid is. It shears easily between the threads, and that is what
-  makes it drape.
+The method is the Neural Deformable Optimizer (NeDO: Zhou, Zhou, Cao, Macklin and Chen, December 2026;
+code under Apache-2.0). It works like this:
+
+- Every step looks for the shape with the lowest energy. The energies are ordinary physics: threads that
+  pull, fabric that shears and bends, wood that bends, seams, air, contact and friction.
+- A very small neural network says where each point should go next. It has 113,574 numbers (228 KB). It
+  sees one point and its neighbours, never the whole cloth, so any size and shape works. It does not
+  decide the result. The energies do.
+- **Layers never pass through each other.** Between every two pieces that could meet in a step lies a
+  plane that neither may cross. This is geometry, whatever the network says.
+
+The network started from the authors' own and was trained further for thin fabric, battens and rubber
+(`gpu/net/README.md`).
+
 - **Fabrics.** Silk, cotton, wool and canvas are described by what a fabric laboratory measures: weight,
   stretch, shear and bending.
 - **Battens.** A wooden batten sewn to the cloth is a part of its own. It bends by its section and its
   material, at any angle to the grain.
-- **Air** pushes on each triangle across its face and drags a little along it.
-- **Layers never pass through each other.** A step starts with nothing crossed. Every two pieces that can
-  meet in it are found first, and each is kept on its own side of the other. This is geometry only,
-  with no neural network. The idea is from Wu et al. 2020, Offset Geometric Contact (2025) and Divide and
-  Truncate (2026). No code of theirs is used.
+- **Threads are softer than real ones**, as stiff as one step can carry across the cloth. They stretch by
+  up to 3 to 4 % in a hard flap.
 
-Checked on 2026-12-29:
+Checked on 2026-12-29, all on the card:
 
 | Case | Result |
 |---|---|
-| Strip hanging over an edge, bending stiffness | silk, cotton and canvas within 5 % of the value put in |
-| Batten, sag of its tip | 29.25 mm, beam theory 29.55 mm |
-| Hung curtain, 600 mm long | 0.02 % longer |
-| Drape test at 12 steps a frame against 48 | silk 31 % and 34 %, cotton 40 % and 46 %, canvas 71 % and 73 % |
-| 9 drapes, 2 fabrics in wind, 2 wings, every frame | nothing crossed |
-| 6 cases of cloth picked up and thrown about for 4 seconds, every frame | nothing crossed |
+| Ash batten, sag of its tip | 21.5 mm, beam theory 21.3 mm |
+| Strip hanging over an edge, bending stiffness | silk, cotton and canvas 13 to 18 % below the value put in, with coarse and finer grids alike |
+| Hung curtain, 600 mm long | 1.6 mm longer; 0.9 % at most while it falls |
+| Drape test, share of the ring still covered | silk 39 %, cotton 51 %, canvas 84 % |
+| Motion after a second, against an exact solution | silk 11 mm off typically and 23 at worst, canvas 15 and 27, a batten 3 and 7 |
+| 4 fabrics on a ball, a table and a block, hung, in wind; wings to 2.5 beats a second and 6 m/s | nothing crossed |
 
-There is published code for this, free to use (Apache-2.0): Gaia in C++, and Newton by NVIDIA. It was not
-taken over, because its real-time figures are for a graphics card. On a 16-core processor the 2025 paper
-gives 21 ms a step for a twisted cloth of 10,000 points, with five steps in a frame.
+A cloth's motion is therefore believable and not exact, which is what this feature promises.
+
+### Rubber on the same solver
+
+The solver also takes solid rubber. A clamped bar of 90 mm follows its exact motion to 0.3 mm typically and
+1.0 at worst, with 8 passes of the network in each step where cloth needs 3. Not done yet: finer cells (this
+bar droops 3.3 mm where a beam droops 9.2), rubber's own surface against parts, and the gripper itself.
 
 ### What the crate has now
 
@@ -244,7 +257,8 @@ gives 21 ms a step for a twisted cloth of 10,000 points, with five steps in a fr
 | Measured chain, for springs | works live, rings when plucked |
 | Contact of every soft part with a stiff part's own mesh, with friction | works live |
 | Cage around a closed mesh, for rubber blocks | works live |
-| Cloth with threads, battens and air, that never passes through itself | works live; slow while it is crumpled hard |
+| Cloth with battens and air, that never passes through itself | works live, on the graphics card |
+| Solid rubber on the graphics card | motion checked on a bar; not on the page yet |
 | Line of nodes with bend and twist, for a straight hose | works live |
 
 Each step has a fixed length. The same movement gives the same shape on the same computer.
@@ -258,7 +272,8 @@ ball held by friction alone.
 - Units become mm at its boundary, as in `crates/dynamics`.
 - Its own small maths module goes. It uses the app's vectors.
 - It meets the workspace lints (no unwrap, no panic, checked input, limits on every size). It already
-  has no unsafe code and no dependencies, and it already runs in a browser.
+  has no unsafe code, and it already runs in a browser. Only the cloth's crate has a dependency that
+  matters, `wgpu`, and the app has that already.
 - It gets SolidCraft's licence, MIT or Apache-2.0.
 
 ## In the app
@@ -289,23 +304,27 @@ ball held by friction alone.
 
 ## Speed
 
-Measured on one core, for one frame. At 60 frames a second there are 16.7 ms.
+Measured on one core of the processor, for one frame. At 60 frames a second there are 16.7 ms.
 
 | Scene | Desktop | Browser |
 |---|---|---|
 | One hose | 1.4 ms | 1.3 ms |
 | Gripper with two rubber fingers | 9 to 10 ms, up to 17 | 13 ms |
-| Two canvas wings with battens, 5,500 points | 10 ms, up to 17 | 22 ms |
-| Cloth of 4,400 points, falling on something | 8 to 19 ms, once 81 | 14 to 39 ms |
-| The same in wind | 10 ms, up to 27 | 22 ms |
-| The same, picked up and thrown about | 100 to 300 ms while it is crumpled | up to 290 ms |
 | One boot at 45° | 4 ms, up to 8 | 5 ms |
 | Lamp with two springs | 3.5 ms, up to 7 | 3 ms |
 | One spring dragged hard against a part | 5 to 18 ms, once 63 | 12 to 15 ms |
 
-Cloth that is crumpled hard is the one case far from real time. The motion then runs slower and the window
-does not. Finding what can meet takes most of that time, and it can be split over several cores or done on
-the graphics card. The published methods do the latter. **Neither is done yet.**
+Cloth on the graphics card (RTX 3090):
+
+| Scene | Desktop | Browser |
+|---|---|---|
+| Two canvas wings with battens, 2,918 points | 12 ms | real time |
+| Cloth of 2,500 points, on something or in wind | 12 to 15 ms | real time |
+| Flyer with ten battens, 4,984 points | 16 ms | not tried |
+| A wing pulled hard with the mouse | not tried | 23 ms, 0.77 of real time |
+
+**Only this one card is measured.** A laptop's card will be several times slower and needs a coarser cloth.
+Without a graphics card there is no cloth.
 
 Measuring a boot takes 14 to 20 seconds and a spring 4 to 10, once for each shape. It belongs off the window thread, and the
 result is kept until the body changes. The part is drawn straight until then.
@@ -351,8 +370,10 @@ It passes when:
 1. ~~The boot: measure it once, run it as a chain, folds that stack.~~ Done 2026-12-29.
 2. ~~Springs live by the same method.~~ Done 2026-12-29.
 3. ~~Contact with a part's real mesh.~~ Done 2026-12-29.
-4. Choose the method from the shape.
-5. The balanced arm, built in SolidCraft and exported as meshes, running on the test page.
+4. ~~Cloth on the graphics card, the NeDO way.~~ Done 2026-12-29.
+5. The gripper's rubber on the same solver.
+6. Choose the method from the shape.
+7. The balanced arm, built in SolidCraft and exported as meshes, running on the test page.
 
 **Then SolidCraft, one behaviour in each pull request:**
 
@@ -394,8 +415,9 @@ them soft comes after 7.
 - Bent further than its folds have room for, a boot passes a little into itself. The test boot does so
   past about 60°, and trembles a little there.
 - A spring pulled hard over a round bar trembles by less than 0.1 mm.
-- Crumpled hard, cloth plays in slow motion (see Speed).
-- Where cloth is pulled tight between layers, a few threads stretch more than 10 % for a moment.
+- Pulled hard, cloth plays a little slower than real time (see Speed).
+- Stiff threads are the network's weak spot: very stiff silk ends up 12 cm from the exact motion after a second.
+- Yanked about, the gripper can throw away the part it holds.
 - Cloth does not touch other soft parts yet.
 - Very stiff rubber is untested in the cage. The gripper is tested from 0.4 to 1.2 MPa, about Shore A 10 to 30.
 
@@ -406,4 +428,6 @@ them soft comes after 7.
 2. On #9719 (25 December) it was proposed that contact and impact of deforming parts belong to
    FieldCraft. This feature needs contact to squash a finger, but it reports no pressure, stress or
    force. Is "SolidCraft shows the shape, FieldCraft gives the numbers" the right line?
-3. Is **Soft** the right word in the app? "Flexible" already means a subassembly whose joints move.
+3. The cloth solver carries a small neural network, 228 KB, made by further training of a published one
+   (Apache-2.0). Is that acceptable in the app?
+4. Is **Soft** the right word in the app? "Flexible" already means a subassembly whose joints move.
