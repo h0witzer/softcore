@@ -16,10 +16,14 @@ card; the others run on the processor.
 
 ![The six scenes of the page](docs/page.png)
 
-**In SolidCraft:** an experimental branch,
-[`softcore-parts`](https://github.com/h0witzer/solidcraft/tree/softcore-parts), has soft parts in real
-assemblies. It is there for testing and review: it is not part of SolidCraft, and SolidCraft's maintainers have not
-reviewed it. There is no ready-made download of the app, so you build it from source:
+**In SolidCraft:** a test build of the app with soft parts in real assemblies. On Windows, download
+`solidcraft-softcore-windows-x64.zip` from the [latest release](https://github.com/h0witzer/softcore/releases/latest),
+unpack it and start `solidcraft.exe`. It installs nothing. It is an experiment and not a SolidCraft release, so please
+report its trouble here and not to SolidCraft. It is not signed: if Windows says "Windows protected your PC", choose
+**More info**, then **Run anyway**.
+
+On other systems, build the experimental branch
+[`softcore-parts`](https://github.com/h0witzer/solidcraft/tree/softcore-parts) from source:
 
 ```sh
 git clone --branch softcore-parts --depth 1 https://github.com/h0witzer/solidcraft
@@ -28,7 +32,9 @@ cargo run --release -p solidcraft
 ```
 
 SolidCraft's own [building.md](https://github.com/h0witzer/solidcraft/blob/softcore-parts/docs/building.md) says
-what a build needs. The first one takes a while. Then open one of the assemblies in [`designs`](designs):
+what a build needs. The first one takes a while.
+
+Then open one of the assemblies in [`designs`](designs) (they are in the zip too):
 
 - **Balanced arm on its springs:** ten soft parts. Three springs carry the arm.
 - **Shock absorber with a weight:** 54 kg on one spring.
@@ -43,15 +49,17 @@ Wait until the notice about measuring is gone (up to 15 seconds for the arm). Th
   them. Turn it off and everything is back where the design has it. Nothing is saved.
 - **Your own part:** right-click a component, **Make Soft**, and give it a joint on one or two of its faces.
   Soft rubber is 1 to 5 MPa.
+- **Your own cables:** right-click a cable, **Make Soft**. It needs a round section, two anchors and a set length. Its two
+  anchors hold it, and it bends and swings between them.
 
 ## Known trouble
 
-- Yank the balanced arm about hard with Forces on and its soft parts can blow up. Forces then turn themselves
-  off, and the design is untouched. This is being worked on.
 - Long parts work in SolidCraft (springs, boots, hoses, fingers). Balls and chunky rubber blocks do not yet; the
   gripper on the page shows the method for those.
 - A soft part pushes only on the two parts that hold it, so friction does not carry anything there yet.
 - Stiff parts do not push on each other, except by joint limits.
+- A soft cable is held at two places only: it does not slide through a stay in between. Cables do not touch each other or
+  the parts yet, and flat ones stay stiff.
 - Speed is measured on one desktop only: 12 cores, RTX 3090. The balanced arm takes about 4.5 cores.
 
 [`docs/SPEC.md`](docs/SPEC.md) has the whole plan, how it works, every measurement against paper, and what is

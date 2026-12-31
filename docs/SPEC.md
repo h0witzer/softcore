@@ -418,6 +418,9 @@ ball held by friction alone.
   has no unsafe code, and it already runs in a browser. Only the cloth's crate has a dependency that
   matters, `wgpu`, and the app has that already.
 - It gets SolidCraft's license, MIT or Apache-2.0.
+- SolidCraft lets no new geometry math into its app crates (`cargo xtask app-geometry`). The branch has twelve such functions:
+  where the holds put a part, how a cable leaves its anchors, where the pointer's ray meets a part, and two in the joint
+  solver. They go into this crate or into solidcore. The other quick checks of the repository pass (2026-12-31).
 
 ## In the app
 
