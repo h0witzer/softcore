@@ -272,6 +272,25 @@ impl World {
     }
 
     /// One small step of `h` seconds; `drive` puts the driven parts where their joints have them.
+    /// Where the hand is after a step of `h` seconds, and what it has hold of.
+    fn pulled(&self, h: f32) -> Option<(Grip, V3)> {
+        self.grab.map(|(g, to)| { let at = self.hand.unwrap_or_else(|| self.held_at(g)); let way = to - at; (g, at + way * (HAND.2 * h / way.len().max(1e-9)).min(1.0)) })
+    }
+    /// The hand on chain `i`, once it is at `pulled`.
+    fn on_chain(&self, i: usize, pulled: Option<(Grip, V3)>) -> Option<crate::chain::Hand> {
+        let (strength, far) = self.grasp.unwrap_or((f64::from(HAND.0), f64::from(HAND.1)));
+        pulled.and_then(|(g, to)| match g { Grip::Chain { chain, vert } if chain == i => Some(crate::chain::Hand { vert, to, strength, far }), _ => None })
+    }
+    /// How chain `i` will answer what holds it in the next step, with the parts put by `there` where they
+    /// would be after it.
+    pub(crate) fn lean(&mut self, i: usize, h: f32, there: impl FnOnce(&mut [Rigid])) -> crate::chain::Lean {
+        let was: Vec<(V3, Quat)> = self.rigids.iter().map(|r| (r.pos, r.q)).collect();
+        there(&mut self.rigids);
+        let grab = self.on_chain(i, self.pulled(h));
+        let lean = self.chains[i].lean(h as f64, self.gravity, (-self.damping * h).exp() as f64, &self.rigids, grab);
+        for (r, w) in self.rigids.iter_mut().zip(was) { (r.pos, r.q) = w; }
+        lean
+    }
     pub fn step(&mut self, h: f32, mut drive: impl FnMut(&mut [Rigid])) {
         let keep = (-self.damping * h).exp();
         for r in &mut self.rigids { r.was = (r.pos, r.q); }
@@ -282,12 +301,11 @@ impl World {
             r.pos += r.vel * h;
             r.q = r.q.plus(Quat { v: r.spin, w: 0.0 }.times(r.q), 0.5 * h).unit();
         }
-        let pulled = self.grab.map(|(g, to)| { let at = self.hand.unwrap_or_else(|| self.held_at(g)); let way = to - at; (g, at + way * (HAND.2 * h / way.len().max(1e-9)).min(1.0)) });
+        let pulled = self.pulled(h);
         self.hand = pulled.map(|p| p.1);
-        for (i, c) in self.chains.iter_mut().enumerate() {
-            let (strength, far) = self.grasp.unwrap_or((f64::from(HAND.0), f64::from(HAND.1)));
-            let grab = pulled.and_then(|(g, to)| match g { Grip::Chain { chain, vert } if chain == i => Some(crate::chain::Hand { vert, to, strength, far }), _ => None });
-            c.step(h as f64, self.gravity, keep as f64, &self.rigids, grab);
+        for i in 0..self.chains.len() {
+            let grab = self.on_chain(i, pulled);
+            self.chains[i].step(h as f64, self.gravity, keep as f64, &self.rigids, grab);
         }
         for i in 0..self.x.len() {
             self.was[i] = self.x[i];

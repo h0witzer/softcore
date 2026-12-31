@@ -59,7 +59,7 @@ pub struct Chain {
     ends: [Option<(usize, P3, Q)>; 2],
     /// Each joint's strain and load in its own axes, after the last step.
     strain: Vec<[f64; 6]>, load: Vec<[f64; 6]>,
-    /// Seconds by which a joint's force runs ahead of its stretch: the rubber's own loss.
+    /// Seconds by which a joint's force runs ahead of its stretch: the material's own loss.
     pub loss: f64,
     /// The step before the last: how far everything went in it, its speeds and strains, and its
     /// length; nothing after a knock.
@@ -67,8 +67,10 @@ pub struct Chain {
     /// What may touch in the next few steps: each slice beside each part, slice after slice, and
     /// last its own walls that face each other.
     beside: Vec<Beside>,
+    /// What it did to the frame at either end in the last step, with that frame's own weight and swing.
+    bore: [[f64; 6]; 2],
     /// What the pushes of the last step did to each frame: the next step's will be much the same.
-    hold: Vec<[f64; 6]>,
+    push: Vec<[f64; 6]>,
     /// Whether its own walls pressed on each other in the last step: they rub, which calms it.
     rubs: bool,
     /// How deep its walls have been in each other lately, in walls.
@@ -132,6 +134,14 @@ struct Patch { points: Vec<u32>, middle: u32, wide: f64 }
 /// measured.
 #[derive(Clone, Default)]
 struct Beside { some: Vec<(u32, f64)>, room: f64, went: f64, spent: f64 }
+/// Where every frame goes in a step if nothing keeps it, how hard it is to move off that by its
+/// mass, how far its joints' forces run ahead of their stretch, and whether the step before the last counts.
+struct Course { x: Vec<P3>, q: Vec<Q>, per: f64, ahead: f64, two: bool }
+/// Each frame's stiffness, that between it and the one before it, and what moves it.
+type Equations = (Vec<M6>, Vec<M6>, Vec<[[f64; 1]; 6]>);
+/// What the part does to the frames at its ends in the step to come (force and moment about each frame's
+/// middle), and by how much less for each move and turn of either, from where they would be.
+pub(crate) struct Lean { pub force: [[f64; 6]; 2], pub stiff: [[M6; 2]; 2], pub at: [(P3, Q); 2] }
 /// How far a frame or a part goes in a step, and how it turns.
 type Go = (P3, P3);
 /// Every joint at one moment: where, its axes and what it carries; and each frame: where, its axes.
@@ -173,7 +183,7 @@ impl Chain {
         }
         let joined = [0, 1].map(|e| ends[e].as_ref().map(|e| e.0));
         let wide = slices.iter().map(|s| s.1).fold(made.wall, f64::max);
-        Chain { felt, slices, wide, joined, beside: vec![], hold: vec![[0.0; 6]; n], rubs: false, deep: 0.0, sat, q: vec![q; n], v: vec![[0.0; 3]; n], spin: vec![[0.0; 3]; n], ends, strain: vec![[0.0; 6]; n - 1], load: vec![[0.0; 6]; n - 1], loss: 0.001, before: None, x, made }
+        Chain { felt, slices, wide, joined, beside: vec![], bore: [[0.0; 6]; 2], push: vec![[0.0; 6]; n], rubs: false, deep: 0.0, sat, q: vec![q; n], v: vec![[0.0; 3]; n], spin: vec![[0.0; 3]; n], ends, strain: vec![[0.0; 6]; n - 1], load: vec![[0.0; 6]; n - 1], loss: made.loss, before: None, x, made }
     }
     pub fn frames(&self) -> usize { self.x.len() }
     /// Forgets what is beside it: other parts can be touched now than before.
@@ -308,8 +318,8 @@ impl Chain {
         // and all of it seem about to touch. With those of the last step it goes about as far as it
         // really will; if it then goes further after all, it is done again with that in mind.
         let mut shift = vec![[0.0; 6]; n];
-        if self.hold.iter().flatten().any(|v| *v != 0.0) {
-            let mut one: Vec<[[f64; 1]; 6]> = self.hold.iter().zip(held).map(|(h, held)| if *held { [[0.0]; 6] } else { h.map(|v| [v]) }).collect();
+        if self.push.iter().flatten().any(|v| *v != 0.0) {
+            let mut one: Vec<[[f64; 1]; 6]> = self.push.iter().zip(held).map(|(h, held)| if *held { [[0.0]; 6] } else { h.map(|v| [v]) }).collect();
             blocks.solve(&mut one);
             shift = one.iter().map(|o| std::array::from_fn(|r| o[r][0])).collect();
         }
@@ -334,7 +344,7 @@ impl Chain {
             let then = self.past(now, &whole(&by, d), parts, moves);
             if turn == 3 || then.iter().zip(&past).all(|(a, b)| *a <= b + 0.08 * self.made.wall) {
                 for i in 0..n { for r in 0..6 { d[i][r][0] += by[i][r]; } }
-                self.hold = hold;
+                self.push = hold;
                 return (then, touched, deep);
             }
             for (a, b) in past.iter_mut().zip(&then) { *a = a.max(1.2 * b); }
@@ -504,10 +514,129 @@ impl Chain {
         let (mut diag, mut low, mut go) = (vec![[[0.0; 6]; 6]; n], vec![[[0.0; 6]; 6]; n], vec![[[0.0; 3]; 6]; n]);
         for i in 0..n - 1 { let (at, r, _) = self.joint(i); self.tie(i, &Self::ways(&self.x, i, at, &r), 1.0, &mut diag, &mut low); }
         for k in 0..2 { for a in 0..6 { for c in 0..3 { go[j + k][a][c] = ways[k][c][a]; } } }
-        let held: Vec<bool> = (0..n).map(|i| (i == 0 && self.ends[0].is_some()) || (i == n - 1 && self.ends[1].is_some())).collect();
-        fasten(&held, &mut diag, &mut low, &mut go);
+        fasten(&self.held(), &mut diag, &mut low, &mut go);
         Blocks::new(&diag, &low).solve(&mut go);
         (0..3).map(|c| (0..3).map(|b| (0..2).map(|k| (0..6).map(|a| ways[k][b][a] * go[j + k][a][c]).sum::<f64>()).sum::<f64>().powi(2)).sum::<f64>().sqrt()).fold(0.0, f64::max)
+    }
+    /// Where everything would go on its own in a step of `h` seconds. With the step before known the
+    /// two are used together, which hardly takes anything out of a ringing spring; one alone calms it.
+    fn course(&self, h: f64, gravity: V3, keep: f64) -> Course {
+        let before = self.before.as_ref().filter(|b| (b.h - h).abs() < 1e-9 * h);
+        let fall = p3(gravity);
+        let (mut x, mut q) = (self.x.clone(), self.q.clone());
+        for i in 0..x.len() {
+            let (v, spin) = (mul(self.v[i], keep), mul(self.spin[i], keep));
+            let (go, spin) = match before {
+                Some(b) => {
+                    let (a, c, g) = (8.0 / 9.0 * h, -2.0 / 9.0 * h * keep, 4.0 / 9.0 * h * h);
+                    let on = |was: P3, v: P3, w: P3| add(mul(was, 1.0 / 3.0), add(mul(v, a), mul(w, c)));
+                    (add(on(b.moved[i], v, b.v[i]), mul(fall, g)), on(b.turned[i], spin, b.spin[i]))
+                }
+                None => (add(mul(v, h), mul(fall, h * h)), mul(spin, h)),
+            };
+            x[i] = add(x[i], go);
+            q[i] = unit(times(turn(spin), q[i]));
+        }
+        let some = if before.is_some() { [2.25, 1.5] } else { [1.0, 1.0] };
+        Course { x, q, per: some[0] / (h * h), ahead: some[1] * self.loss * if self.rubs { 6.0 } else { 1.0 } / h, two: before.is_some() }
+    }
+    /// Puts the ends that are held where the parts that hold them have them.
+    fn hold(&mut self, parts: &[Rigid]) {
+        for (e, i) in self.ends.iter().zip([0, self.x.len() - 1]) { if let Some((k, at, q)) = e {
+            let to = unit(quat(parts[*k].q));
+            self.x[i] = add(p3(parts[*k].pos), on(&rows(to), *at));
+            self.q[i] = times(to, *q);
+        } }
+    }
+    /// What keeps frame `i` on its course: how hard it is to move off it, and what brings it back.
+    fn inert(&self, c: &Course, i: usize) -> (M6, [f64; 6]) {
+        let r = rows(self.q[i]);
+        let (dx, dq) = (sub(c.x[i], self.x[i]), angle(times(c.q[i], back(self.q[i]))));
+        let m = &self.made;
+        let (mut k, mut f) = ([[0.0; 6]; 6], [0.0; 6]);
+        for a in 0..3 { k[a][a] = m.mass[i] * c.per; f[a] = m.mass[i] * c.per * dx[a]; }
+        let turned: M3 = std::array::from_fn(|a| std::array::from_fn(|b| (0..3).map(|c| r[a][c] * (0..3).map(|d| m.inertia[i][c][d] * r[b][d]).sum::<f64>()).sum::<f64>() * c.per));
+        for a in 0..3 { for b in 0..3 { k[a + 3][b + 3] = turned[a][b]; } f[a + 3] = dot(turned[a], dq); }
+        (k, f)
+    }
+    /// Joint `i` now, and what it does to its two frames: it pulls them together, at the middle between them.
+    fn pulls(&self, c: &Course, i: usize) -> (P3, M3, [[f64; 6]; 2]) {
+        let (at, r, e) = self.joint(i);
+        let k = &self.made.stiff[i];
+        let before = self.before.as_ref().filter(|_| c.two);
+        let ask: [f64; 6] = std::array::from_fn(|a| e[a] + c.ahead * (e[a] - self.strain[i][a]) - before.map_or(0.0, |b| c.ahead / 3.0 * (self.strain[i][a] - b.strain[i][a])));
+        let f: [f64; 6] = std::array::from_fn(|a| (0..6).map(|b| k[a][b] * ask[b]).sum());
+        let (push, twist) = (on(&r, [f[0], f[1], f[2]]), on(&r, [f[3], f[4], f[5]]));
+        (at, r, [(0, 1.0), (1, -1.0)].map(|(j, s)| {
+            let t = add(twist, cross(sub(at, self.x[i + j]), push));
+            [s * push[0], s * push[1], s * push[2], s * t[0], s * t[1], s * t[2]]
+        }))
+    }
+    /// What each frame's move does to it and to the next, and what moves it, as they all are now on
+    /// the course `c`.
+    fn equations(&self, c: &Course, grab: Option<Hand>) -> Equations {
+        let n = self.x.len();
+        let (mut diag, mut low, mut rhs) = (vec![[[0.0; 6]; 6]; n], vec![[[0.0; 6]; 6]; n], vec![[[0.0; 1]; 6]; n]);
+        for i in 0..n { let (k, f) = self.inert(c, i); (diag[i], rhs[i]) = (k, f.map(|f| [f])); }
+        for i in 0..n - 1 {
+            let (at, r, f) = self.pulls(c, i);
+            self.tie(i, &Self::ways(&self.x, i, at, &r), 1.0 + c.ahead, &mut diag, &mut low);
+            for j in 0..2 { for a in 0..6 { rhs[i + j][a][0] += f[j][a]; } }
+        }
+        if let Some(Hand { vert, to, strength, far }) = grab { if let Some((j, ways)) = self.on_vertex(vert) {
+            let d = sub(p3(to), p3(self.vertex(vert)));
+            let d = mul(d, far / dot(d, d).sqrt().max(far));
+            for k in 0..2 { for a in 0..6 {
+                rhs[j + k][a][0] += strength * (0..3).map(|c| ways[k][c][a] * d[c]).sum::<f64>();
+                for b in 0..6 { diag[j + k][a][b] += strength * (0..3).map(|c| ways[k][c][a] * ways[k][c][b]).sum::<f64>(); }
+            } }
+            for a in 0..6 { for b in 0..6 { low[j + 1][a][b] += strength * (0..3).map(|c| ways[1][c][a] * ways[0][c][b]).sum::<f64>(); } }
+        } }
+        (diag, low, rhs)
+    }
+    /// Which frames are held.
+    fn held(&self) -> Vec<bool> { let n = self.x.len(); (0..n).map(|i| (i == 0 && self.ends[0].is_some()) || (i == n - 1 && self.ends[1].is_some())).collect() }
+    /// How the part will answer its holds in the step of `h` seconds to come, were `parts` where they
+    /// are now after it: everything between its ends worked out for any small move of the two, its own
+    /// weight and swing with it. What holds it can then be solved with it as one, and does not get its
+    /// force a step late.
+    pub(crate) fn lean(&mut self, h: f64, gravity: V3, keep: f64, parts: &[Rigid], grab: Option<Hand>) -> Lean {
+        let n = self.x.len();
+        let c = self.course(h, gravity, keep);
+        let was = (std::mem::replace(&mut self.x, c.x.clone()), std::mem::replace(&mut self.q, c.q.clone()));
+        self.hold(parts);
+        let (mut diag, mut low, rhs) = self.equations(&c, grab);
+        let (ends, held) = ([0, n - 1], self.held());
+        // the rest of the part, for a move of either end each way, and as it is
+        let mut far = vec![[[0.0; 13]; 6]; n];
+        for i in 0..n { for a in 0..6 { far[i][a][12] = rhs[i][a][0]; } }
+        for a in 0..6 { for b in 0..6 {
+            if held[0] { far[1][a][b] -= low[1][a][b]; }
+            if held[n - 1] { far[n - 2][a][6 + b] -= low[n - 1][b][a]; }
+        } }
+        let mut lean = Lean { force: [[0.0; 6]; 2], stiff: [[[[0.0; 6]; 6]; 2]; 2], at: ends.map(|i| (self.x[i], self.q[i])) };
+        let (own, to) = (ends.map(|i| diag[i]), [low[1], low[n - 1]]);
+        fasten(&held, &mut diag, &mut low, &mut far);
+        Blocks::new(&diag, &low).solve(&mut far);
+        for (e, (i, next)) in [(0, 1), (n - 1, n - 2)].into_iter().enumerate() { if held[i] { for a in 0..6 {
+            // what the frame beside the end does to it
+            let by = |q: usize| if e == 0 { to[0][q][a] } else { to[1][a][q] };
+            lean.force[e][a] = rhs[i][a][0] - (0..6).map(|q| by(q) * far[next][q][12]).sum::<f64>();
+            for f in 0..2 { if held[ends[f]] { for b in 0..6 {
+                lean.stiff[e][f][a][b] = if e == f { own[e][a][b] } else { 0.0 } + (0..6).map(|q| by(q) * far[next][q][6 * f + b]).sum::<f64>();
+            } } }
+        } } }
+        (self.x, self.q) = was;
+        lean
+    }
+    /// How its two ends were moved off where they were in `lean`, and what the part did to them in the
+    /// last step.
+    pub(crate) fn leant(&self, lean: &Lean) -> [([f64; 6], [f64; 6]); 2] {
+        let ends = [0, self.x.len() - 1];
+        std::array::from_fn(|e| {
+            let (d, t) = (sub(self.x[ends[e]], lean.at[e].0), angle(times(self.q[ends[e]], back(lean.at[e].1))));
+            ([d[0], d[1], d[2], t[0], t[1], t[2]], self.bore[e])
+        })
     }
     /// One step of `h` seconds, with a hand on it or none.
     pub(crate) fn step(&mut self, h: f64, gravity: V3, keep: f64, parts: &[Rigid], grab: Option<Hand>) {
@@ -516,72 +645,15 @@ impl Chain {
         let was_q = self.q.clone();
         // how far each part goes in this step
         let moves: Vec<Go> = parts.iter().map(|r| { let (d, t) = r.gone(); (p3(d), p3(t)) }).collect();
-        let mut held = vec![false; n];
-        // Where everything would go on its own. With the step before known the two are used
-        // together, which hardly takes anything out of a ringing spring; one alone calms it.
-        let before = self.before.take().filter(|b| (b.h - h).abs() < 1e-9 * h);
-        let first = before.is_none();
-        for i in 0..n {
-            for v in [&mut self.v[i], &mut self.spin[i]] { *v = mul(*v, keep); }
-            let fall = p3(gravity);
-            let (go, spin) = match &before {
-                Some(b) => {
-                    let (a, c, g) = (8.0 / 9.0 * h, -2.0 / 9.0 * h * keep, 4.0 / 9.0 * h * h);
-                    let on = |was: P3, v: P3, w: P3| add(mul(was, 1.0 / 3.0), add(mul(v, a), mul(w, c)));
-                    (add(on(b.moved[i], self.v[i], b.v[i]), mul(fall, g)), on(b.turned[i], self.spin[i], b.spin[i]))
-                }
-                None => (add(mul(self.v[i], h), mul(fall, h * h)), mul(self.spin[i], h)),
-            };
-            self.x[i] = add(self.x[i], go);
-            self.q[i] = unit(times(turn(spin), self.q[i]));
-        }
-        for (e, i) in self.ends.iter().zip([0, n - 1]) { if let Some((k, at, q)) = e {
-            let to = unit(quat(parts[*k].q));
-            self.x[i] = add(p3(parts[*k].pos), on(&rows(to), *at));
-            self.q[i] = times(to, *q);
-            held[i] = true;
-        } }
-        let (to_x, to_q) = (self.x.clone(), self.q.clone());
-        let per = if first { 1.0 } else { 2.25 } / (h * h);
-        let ahead = if first { 1.0 } else { 1.5 } * self.loss * if self.rubs { 6.0 } else { 1.0 } / h;
+        let held = self.held();
+        let free = self.course(h, gravity, keep);
+        (self.x, self.q) = (free.x.clone(), free.q.clone());
+        self.hold(parts);
+        for v in self.v.iter_mut().chain(&mut self.spin) { *v = mul(*v, keep); }
         let (mut knocked, mut rubs, mut deep) = (false, false, 0.0);
         let mut past = vec![0.0; self.slices.len() * parts.len() + 1];
         for round in 0..2 {
-            let (mut diag, mut low) = (vec![[[0.0; 6]; 6]; n], vec![[[0.0; 6]; 6]; n]);
-            let mut rhs = vec![[[0.0; 1]; 6]; n];
-            // staying on course
-            for i in 0..n {
-                let r = rows(self.q[i]);
-                let (dx, dq) = (sub(to_x[i], self.x[i]), angle(times(to_q[i], back(self.q[i]))));
-                let m = &self.made;
-                for a in 0..3 { diag[i][a][a] = m.mass[i] * per; rhs[i][a][0] = m.mass[i] * per * dx[a]; }
-                let turned: M3 = std::array::from_fn(|a| std::array::from_fn(|b| (0..3).map(|c| r[a][c] * (0..3).map(|d| m.inertia[i][c][d] * r[b][d]).sum::<f64>()).sum::<f64>() * per));
-                for a in 0..3 { for b in 0..3 { diag[i][a + 3][b + 3] = turned[a][b]; } rhs[i][a + 3][0] = dot(turned[a], dq); }
-            }
-            // every joint pulls its two frames together, at the middle between them
-            for i in 0..n - 1 {
-                let (at, r, e) = self.joint(i);
-                let k = &self.made.stiff[i];
-                let ask: [f64; 6] = std::array::from_fn(|a| e[a] + ahead * (e[a] - self.strain[i][a]) - before.as_ref().map_or(0.0, |b| ahead / 3.0 * (self.strain[i][a] - b.strain[i][a])));
-                let f: [f64; 6] = std::array::from_fn(|a| (0..6).map(|b| k[a][b] * ask[b]).sum());
-                let (push, twist) = (on(&r, [f[0], f[1], f[2]]), on(&r, [f[3], f[4], f[5]]));
-                let ways = Self::ways(&self.x, i, at, &r);
-                self.tie(i, &ways, 1.0 + ahead, &mut diag, &mut low);
-                for j in 0..2 {
-                    let s = if j == 0 { 1.0 } else { -1.0 };
-                    let t = add(twist, cross(sub(at, self.x[i + j]), push));
-                    for a in 0..3 { rhs[i + j][a][0] += s * push[a]; rhs[i + j][a + 3][0] += s * t[a]; }
-                }
-            }
-            if let Some(Hand { vert, to, strength, far }) = grab { if let Some((j, ways)) = self.on_vertex(vert) {
-                let d = sub(p3(to), p3(self.vertex(vert)));
-                let d = mul(d, far / dot(d, d).sqrt().max(far));
-                for k in 0..2 { for a in 0..6 {
-                    rhs[j + k][a][0] += strength * (0..3).map(|c| ways[k][c][a] * d[c]).sum::<f64>();
-                    for b in 0..6 { diag[j + k][a][b] += strength * (0..3).map(|c| ways[k][c][a] * ways[k][c][b]).sum::<f64>(); }
-                } }
-                for a in 0..6 { for b in 0..6 { low[j + 1][a][b] += strength * (0..3).map(|c| ways[1][c][a] * ways[0][c][b]).sum::<f64>(); } }
-            } }
+            let (mut diag, mut low, mut rhs) = self.equations(&free, grab);
             fasten(&held, &mut diag, &mut low, &mut rhs);
             let blocks = Blocks::new(&diag, &low);
             let mut most = 0.0f64;
@@ -605,6 +677,11 @@ impl Chain {
             // so small a move is exact already; with more left over, a part light for its stiffness trembles for good
             if !touched && most < 0.0002 { break; }
         }
+        for (e, (i, j, side)) in [(0, 0, 0), (n - 1, n - 2, 1)].into_iter().enumerate() {
+            let (own, by) = (self.inert(&free, i).1, self.pulls(&free, j).2[side]);
+            self.bore[e] = std::array::from_fn(|a| own[a] + by[a]);
+        }
+        let before = self.before.take().filter(|_| free.two);
         self.rubs = rubs;
         self.deep += (deep - self.deep) * 0.03;
         let moved: Vec<P3> = (0..n).map(|i| sub(self.x[i], start.x[i])).collect();

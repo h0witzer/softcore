@@ -127,7 +127,7 @@ fn spread(skin: &[(P3, P3)], tris: &[[u32; 3]], mut apart: f64, most: usize) -> 
 pub struct Fine {
     pub size: f64,
     pub nodes: Vec<P3>, pub cubes: Vec<[u32; 8]>, pub fill: Vec<f64>,
-    pub k: [[f64; 24]; 24], pub young: f64,
+    pub k: [[f64; 24]; 24], pub young: f64, loss: f64,
     /// Twice the volume over the surface: a thin part's wall.
     pub wall: f64,
     /// The mesh it fills: its triangles and how many vertices.
@@ -141,6 +141,15 @@ pub struct Fine {
     at: HashMap<[i32; 3], (u32, u32)>, low: P3, keys: Vec<[i32; 3]>, middle: Vec<P3>, links: Vec<(u32, u32, usize)>,
     /// Shares of the work: runs of cubes and the corners they reach.
     parts: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>,
+}
+
+/// What rubber loses when it is bent, s.
+const RUBBER: f64 = 1e-3;
+/// The stiffer a material the less it loses: steel a thirtieth of what rubber does, so that its springs
+/// go on for long. A part far lighter for its stiffness than metal, as with a stiffness typed in and no
+/// material chosen, is too quick for the steps to follow, and loses as rubber does.
+fn loss(young: f64, density: f64) -> f64 {
+    (RUBBER * (1e7 / young).powf(0.35) * ((young / density).sqrt() / 5500.0).max(1.0).powi(6)).clamp(2e-5, RUBBER)
 }
 
 #[derive(Clone)]
@@ -160,6 +169,8 @@ pub struct Measured {
     pub tris: Vec<[u32; 3]>, pub feel: Vec<Feel>,
     /// The part's stiffness, Pa, and how thick it is on the whole, m.
     pub young: f64, pub wall: f64,
+    /// Its own loss when it is bent, s.
+    pub loss: f64,
     pub rounds: usize, pub cubes: usize, pub path: f64,
 }
 
@@ -210,7 +221,7 @@ impl Measured {
         let mut get = || all.next();
         fn some<const N: usize>(get: &mut impl FnMut() -> Option<f64>) -> Option<[f64; N]> { let mut a = [0.0; N]; for v in &mut a { *v = get()?; } Some(a) }
         let [n, verts, held, rounds, cubes, facing, tris] = head;
-        let mut m = Measured { mid: vec![], mass: vec![], inertia: vec![], far_held: held == 1, joint: vec![], stiff: vec![], verts: vec![], facing: vec![], tris: vec![], feel: vec![], rounds, cubes, path: get()?, young: get()?, wall: get()? };
+        let mut m = Measured { mid: vec![], mass: vec![], inertia: vec![], far_held: held == 1, joint: vec![], stiff: vec![], verts: vec![], facing: vec![], tris: vec![], feel: vec![], rounds, cubes, path: get()?, young: get()?, wall: get()?, loss: RUBBER };
         for _ in 0..n { m.mid.push(some(&mut get)?); m.mass.push(get()?); m.inertia.push([some(&mut get)?, some(&mut get)?, some(&mut get)?]); }
         for _ in 1..n { m.joint.push(some(&mut get)?); let mut k = [[0.0; 6]; 6]; for r in &mut k { *r = some(&mut get)?; } m.stiff.push(k); }
         for _ in 0..verts { m.verts.push((get()? as u32, get()?, some(&mut get)?, [some(&mut get)?, some(&mut get)?, some(&mut get)?])); }
@@ -348,7 +359,7 @@ impl Fine {
         let mut mass = vec![0.0; nodes.len()];
         for (c, f) in cubes.iter().zip(&fill) { for &i in c { mass[i as usize] += density * f * size.powi(3) / 8.0; } }
         let end = nodes.iter().map(|p| held(*p)).collect();
-        let mut me = Fine { size, nodes, cubes, fill, k: cube(nu), young, wall: 2.0 * thickness(mesh), tris: mesh.tris.clone(), corners: mesh.verts.len(), end, along: vec![], path: 0.0, mass, at, low, keys, middle, links, parts: vec![] };
+        let mut me = Fine { size, nodes, cubes, fill, k: cube(nu), young, loss: loss(young, density), wall: 2.0 * thickness(mesh), tris: mesh.tris.clone(), corners: mesh.verts.len(), end, along: vec![], path: 0.0, mass, at, low, keys, middle, links, parts: vec![] };
         me.share();
         me.follow();
         me
@@ -592,7 +603,7 @@ impl Fine {
         }).collect();
         let facing = self.facing(skin, &verts, self.path / m as f64);
         let tris = if skin.len() == self.corners { self.tris.clone() } else { vec![] };
-        let mut made = Measured { mid, mass, inertia, far_held, joint, stiff, verts, facing, tris, feel: vec![], young: self.young, wall: self.wall, rounds, cubes: self.cubes.len(), path: self.path };
+        let mut made = Measured { mid, mass, inertia, far_held, joint, stiff, verts, facing, tris, feel: vec![], young: self.young, wall: self.wall, loss: self.loss, rounds, cubes: self.cubes.len(), path: self.path };
         made.spread();
         made
     }

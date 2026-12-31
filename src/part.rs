@@ -170,7 +170,16 @@ pub struct Soft {
     there: bool,
     /// What a hand has hold of and pulls to where, and whether that is news.
     hand: Option<(usize, V3)>, news: bool,
+    /// What it said it would do to its holds in the step to come, and how much more it did in the last.
+    said: Option<crate::chain::Lean>, more: [[f64; 6]; 2],
 }
+/// The longest step in which what holds a soft part can be solved with it, s.
+pub const STEP: f64 = 1.0 / (60 * STEPS) as f64;
+/// What a soft part does to each of its two holds in a step: the force and moment (N, N m, about the
+/// hold's own origin) were they where they were guessed to be after it, and how much less for each
+/// move and turn (m, rad) of either from there. Its own weight and swing are in it.
+#[derive(Clone, Copy, Debug)]
+pub struct Lean { pub force: [[f64; 6]; 2], pub stiff: [[[[f64; 6]; 6]; 2]; 2] }
 impl Soft {
     /// The part straight, where its first hold has it, with nothing around it. The other holds
     /// start there too, and go to their own places from the first [`Soft::go`] on.
@@ -187,7 +196,7 @@ impl Soft {
         }
         let ends = [0, 1].map(|e| (e < holds.len()).then_some(e));
         let skin = world.add_chain(part.made.clone(), first, ends);
-        Soft { part, world, held: holds.len(), skin, still: 0.0, there: false, hand: None, news: false }
+        Soft { part, world, held: holds.len(), skin, still: 0.0, there: false, hand: None, news: false, said: None, more: [[0.0; 6]; 2] }
     }
     /// `seconds` go by, in which what holds it, and then the other parts, go to `to`. Whether it
     /// still moves.
@@ -226,6 +235,41 @@ impl Soft {
         }
         self.still = if moved || fast > f64::from(0.02 * self.part.size) { 0.0 } else { self.still + seconds };
         true
+    }
+    /// What it will do to its holds in the next step of `h` seconds ([`STEP`] at most), were they at
+    /// `guess` after it. Solve what holds it together with this, then say with [`Soft::follow`] where
+    /// they went.
+    pub fn lean(&mut self, guess: &[Place], h: f64) -> Lean {
+        let held = self.held;
+        let said = self.world.lean(0, h as f32, |r| for (r, b) in r[..held].iter_mut().zip(guess) { (r.q, r.pos) = *b; });
+        // from the middle of each end's frame to the origin of what holds it
+        let ways: [[[f64; 6]; 6]; 2] = std::array::from_fn(|e| {
+            let at = guess.get(e).map_or([0.0; 3], |g| [g.1.x, g.1.y, g.1.z].map(f64::from));
+            let arm: [f64; 3] = std::array::from_fn(|a| said.at[e].0[a] - at[a]);
+            let mut w = [[0.0; 6]; 6];
+            for a in 0..6 { w[a][a] = 1.0; }
+            for a in 0..3 { let (b, c) = ((a + 1) % 3, (a + 2) % 3); w[a][3 + b] = arm[c]; w[a][3 + c] = -arm[b]; }
+            w
+        });
+        let force = std::array::from_fn(|e| std::array::from_fn(|a| (0..6).map(|b| ways[e][b][a] * (said.force[e][b] + self.more[e][b])).sum()));
+        let stiff = std::array::from_fn(|e| std::array::from_fn(|f| {
+            let half: [[f64; 6]; 6] = std::array::from_fn(|a| std::array::from_fn(|b| (0..6).map(|c| said.stiff[e][f][a][c] * ways[f][c][b]).sum()));
+            std::array::from_fn(|a| std::array::from_fn(|b| (0..6).map(|c| ways[e][c][a] * half[c][b]).sum()))
+        }));
+        self.said = Some(said);
+        Lean { force, stiff }
+    }
+    /// The step it was asked about with [`Soft::lean`], with its holds, and then the other parts, gone to `to`.
+    pub fn follow(&mut self, to: &[Place], h: f64) {
+        self.world.step(h as f32, |r| for (r, b) in r.iter_mut().zip(to) { (r.q, r.pos) = *b; });
+        // what it did beyond what it said, as bending is not quite straight: its holds get that in the next step
+        if let Some(said) = self.said.take() {
+            let [(x, did_x), (y, did_y)] = self.world.chains[0].leant(&said);
+            for (e, did) in [did_x, did_y].into_iter().enumerate() {
+                self.more[e] = std::array::from_fn(|a| did[a] - said.force[e][a] + (0..6).map(|b| said.stiff[e][0][a][b] * x[b] + said.stiff[e][1][a][b] * y[b]).sum::<f64>());
+            }
+        }
+        self.still = 0.0;
     }
     /// A hand has hold of vertex `v` of the shown mesh and pulls it to a point (m), or lets go. It is
     /// a few times as strong as the part is there, so that a stiff boot comes along as a cable does,
