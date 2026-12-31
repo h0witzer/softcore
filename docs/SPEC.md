@@ -158,7 +158,7 @@ ball), the cables within 1.2 mm after swinging for 3 to 10 seconds. Should a par
 kilometer a second it starts over, straight, instead of flying off.
 
 In the app, a cable, both boots, a finger and a lower spring were pulled for 400 frames each: 96 to 99 frames a
-second, the screen's own limit. The joints read the same before, during and after, and seven seconds after it
+second, the screen's own limit. The four smaller examples (boot, hose, gripper, shock) can be pulled the same way. The joints read the same before, during and after, and seven seconds after it
 is let go each part is back where it was, to the pixel.
 
 ### Contact
@@ -491,13 +491,14 @@ part does not move a stiff one. The three fingers and the ball are one contact s
 | 1. The shoulder, elbow and wrist move through their full range with every soft part joined. | Yes, at all eight corners of the range. |
 | 2. The springs' ends stay on their pins and the boots' ends stay on their rings. | Yes. |
 | 3. The fingers squash against the ball and spring back when the jaws open. | They bend along it, 0.15 mm into it at most, and stand straight again. The rubber bends more than it squashes. |
-| 4. Letting go of a fast drag makes the cables swing and settle. Then nothing uses the processor. | Yes, within a second. |
+| 4. Letting go of a fast drag makes the cables swing and settle. Then nothing uses the processor. | Yes. Until the evening of 12-30 the upper spring trembled for good where nobody saw it, and kept one core busy: it was as stiff as steel and as light as plastic. The solver now settles that too. |
 | 5. The bill of materials and mass are the same in every pose. | Yes, 2.02 kg in five poses. |
 | 6. Dragging it stays at 60 frames a second on a desktop. | About 60: 56 to 71 in four runs. |
 
 Deepest in a stiff part without a contact set, over the whole range: 0.37 mm (the rear cable where it goes into its
-fitting). Only the fingers and the front cable have a contact set. The boots have none: it costs 40 ms a frame and
-changes nothing to be seen.
+fitting). The fingers, the front cable and both boots have a contact set, the rear cable and the springs have none.
+Each boot's set holds only the one part inside it, so that this part does not show through when the boot is pulled
+by hand. That costs the arm no frames.
 
 ## Order of work
 
@@ -545,9 +546,8 @@ them soft comes after 7.
 ## Known limits of the first version
 
 - Drawings and STEP show the part straight.
-- Pulled hard by hand, a boot lets the arm inside it show through, by up to about 2 mm. A contact set stops that,
-  at 7 to 25 ms a frame while it is pulled and up to 180 for single ones, and the base boot then never quite comes
-  to rest. The arm's boots have none.
+- A soft part pulled by hand goes through whatever it has no contact set with. Two parts are enough in the set: the
+  soft one and the one in its way. A set with every neighbor costs up to ten times as much.
 - A cable that can fold to either side may come up on the other side after the design is opened again,
   because its shape is not saved.
 - If a study is scrubbed quickly, the held ends are moved along the way in small steps, so the soft

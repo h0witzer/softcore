@@ -602,8 +602,8 @@ impl Chain {
                 self.q[i] = unit(times(turn(mul(t, 0.5 / dot(t, t).sqrt().max(0.5))), self.q[i]));
                 most = most.max(dot(d, d).sqrt() / self.wide + dot(t, t).sqrt());
             } }
-            // a small move is as good as exact already
-            if !touched && most < 0.004 { break; }
+            // so small a move is exact already; with more left over, a part light for its stiffness trembles for good
+            if !touched && most < 0.0002 { break; }
         }
         self.rubs = rubs;
         self.deep += (deep - self.deep) * 0.03;

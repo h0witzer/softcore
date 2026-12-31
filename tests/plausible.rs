@@ -140,3 +140,22 @@ fn a_part_pulled_by_hand_comes_along_and_goes_back() {
         assert!(settle(&mut s) && off(&look(&s)) < 2e-4, "{}", off(&look(&s)));
     }
 }
+
+/// A steel-stiff spring that weighs no more than plastic, as one with a stiffness typed in and no material
+/// chosen, comes to rest stretched between its two pins as a steel one does, and does not tremble there for good.
+#[test]
+fn a_light_stiff_spring_comes_to_rest() {
+    use softcore::part::{Soft, Straight, Stuff};
+    let wire = 1.8e-3;
+    let (mesh, pin) = Mesh::spring(wire, 0.0063, 0.00262, 39, 8);
+    let end = |z: f32| -> Vec<u32> { (0..mesh.tris.len() as u32).filter(|t| mesh.tris[*t as usize].iter().all(|i| (mesh.verts[*i as usize] - V3::Z * z).len() < 1.6 * wire)).collect() };
+    let top = pin + wire / 2.0;
+    for density in [7850.0, 1290.0, 1000.0] {
+        let part = Straight::measure(&mesh, Stuff { young: 205e9, poisson: 0.29, density }, &[end(-top), end(top)], 6000.0).expect("a spring held at both ends");
+        let to = [(Quat::ID, V3::ZERO), (Quat::ID, V3::Z * 0.047)];
+        let mut s = Soft::new(std::sync::Arc::new(part), to[0], 2);
+        let slept = (0..300).find(|_| !s.go(&to, FRAME));
+        println!("{density} kg/m3: at rest after {slept:?} frames, {:.4} m/s", s.speed());
+        assert!(slept.is_some(), "still {} m/s after 5 s", s.speed());
+    }
+}
