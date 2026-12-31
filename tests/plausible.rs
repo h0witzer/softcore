@@ -184,3 +184,29 @@ fn a_wire_known_by_its_diameter_is_a_beam() {
     println!("pushed aside {aside:.3} of paper, pulled {pulled:.3}; bent to an arc of {:.1} mm, {:.3} mm off it at most", r * 1e3, off * 1e3);
     assert!((aside - 1.0).abs() < 0.02 && (pulled - 1.0).abs() < 0.01 && off < 0.05e-3);
 }
+
+/// A wire that leaves one hold upward and comes down into the other stands up between them, however uneven
+/// the steps are and whichever way rounding has its half turn: it is never wound up on the way there.
+#[test]
+fn a_wire_that_comes_straight_back_is_not_wound_up() {
+    use softcore::part::{Soft, Straight, Stuff};
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let part = std::sync::Arc::new(Straight::wire(0.002, 0.08, Stuff { young: 30e6, poisson: 0.45, density: 1000.0 }).unwrap());
+    for seed in 1..=60u64 {
+        let mut x = seed.wrapping_mul(0x9e3779b97f4a7c15);
+        let mut any = move || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 40) as f32 / (1u64 << 24) as f32 };
+        let down = Quat { v: v3(1e-7 * (any() - 0.5), half, 0.0), w: half }.unit();
+        let to = [(Quat { v: v3(0.0, -half, 0.0), w: half }, v3(0.0, 0.0, 0.0)), (down, v3(0.05, 0.0, 0.0) - down.rot(v3(0.08, 0.0, 0.0)))];
+        let mut soft = Soft::new(part.clone(), to[0], 2);
+        soft.bow(v3(0.0, 0.0, 1.0));
+        let mut fast = 0.0f64;
+        for _ in 0..1500 {
+            if !soft.go(&to, 1.0 / 120.0 + any() / 40.0) && !soft.behind(&to) { break; }
+            fast = fast.max(soft.speed());
+        }
+        let (mut verts, mut normals) = (vec![], vec![]);
+        soft.shape(&mut verts, &mut normals);
+        let (top, aside) = verts.iter().fold((0.0f32, 0.0f32), |(t, a), p| (t.max(p.z), a.max(p.y.abs())));
+        assert!(top > 0.025 && aside < 0.002 && fast < 5.0, "{seed}: {:.0} mm high, {:.0} mm aside, {fast:.1} m/s on the way", top * 1e3, aside * 1e3);
+    }
+}

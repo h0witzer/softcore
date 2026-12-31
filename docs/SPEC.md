@@ -3,7 +3,7 @@
 Status: draft, 2026-12-30. Five assemblies move live inside SolidCraft, the balanced arm with its ten soft parts
 among them, on an experimental branch of a fork
 ([`softcore-parts`](https://github.com/h0witzer/solidcraft/tree/softcore-parts)). The solver is a separate crate (this
-repository). None of it is part of SolidCraft, and SolidCraft's owner has not been asked yet.
+repository). It is developed with the permission of SolidCraft's maintainer. None of it is part of SolidCraft yet.
 
 ## What runs in SolidCraft now
 
@@ -97,8 +97,9 @@ There is one setting: how stiff the material is.
   gives 1.1, 50 gives 2.5 and 70 gives 5.5.
 - The built-in materials have a density and no stiffness. This feature needs a stiffness for rubber,
   silicone and spring steel at least.
-- A cable needs a material of its own. Many thin strands bend far more easily than a solid copper bar,
-  and the outside shape does not show that. The hose on the test page uses 20 MPa.
+- A SolidCraft cable is not as stiff as its material: many thin strands bend far more easily than a solid copper bar,
+  and the outside shape does not show that. It starts from 30 MPa. That is a stranded wire in silicone, 1.3 mm outside
+  with 16 strands of 0.08 mm: the strands alone give 27 MPa over the whole section. The hose on the test page uses 20 MPa.
 - Weight comes from the material's density.
 
 A steel coil acts as a spring because of its shape. A folded rubber tube acts as a boot for the same
@@ -127,6 +128,22 @@ another of the part's joints and says which. All other joints only pull their ow
 The joint must be on a face of the soft part. A joint on a bare point is refused, because it names
 nothing to hold. An imported solid (STEP) has faces, so it works in the same way. An imported mesh (STL)
 must go through Convert Mesh first if it has to be held.
+
+### Cables
+
+A cable of a design that already has a set length needs no modeling and no joints. Right-click it, or many at once, and
+choose **Make Soft**. Its two anchors hold it:
+
+- An anchor with a direction clamps it that way. One without lets it follow the line between the two ends.
+- It starts out bowing to the side the design has it, so that wires laid side by side go the same way.
+- On the way from straight to its place its far end first turns along the line between the ends, and only then as it is
+  held. A wire that comes back the way it left could else turn either way round, and one of the two winds it up.
+- Nothing is measured. For a round wire the stiffness of a slice is known on paper, so it bends at once
+  (`Straight::wire`, 16 slices).
+- Its body in the design stays the cable at rest. Only what is drawn moves.
+
+Refused for now, each with the reason: a route with no length, more than two anchors, a flat cable, and one that lies on
+a guide.
 
 A part held only by a soft part is not held at all. It is listed as floating, as it is today. In a
 boot over a wrist, the wrist needs its own joint inside the boot.
@@ -208,7 +225,8 @@ soft: {
   by name (#5308). Every placement of the component is then soft in the same way.
 - A soft component has exactly one body in the first version. Otherwise Soft is refused, with the
   reason.
-- It needs one file in `crates/doc/src/format/pending/`. Older designs need no conversion.
+- A cable has the same field on its route, without `placed_by`.
+- It needs one file each in `crates/doc/src/format/pending/`. Older designs need no conversion.
 - A release without this feature opens the design with the parts straight. A mechanism with a part
   held at both ends is locked there.
 
@@ -216,8 +234,8 @@ soft: {
 
 | Command | Does |
 |---|---|
-| `soft.set` | component, stiffness?, placed_by? One undo step |
-| `soft.clear` | makes the component stiff again; it keeps its stiffness. Warns if its joints will then lock a mechanism |
+| `soft.set` | component, or cables (their routes); stiffness?, placed_by? One undo step |
+| `soft.clear` | makes the component, or the cables, stiff again; it keeps its stiffness. Warns if its joints will then lock a mechanism |
 | `soft.list` | each soft part, its stiffness, held faces, and whether it is too short |
 
 Screenshots, renders and `motion.export_animation` without a window use the same solver, so agents
@@ -476,9 +494,12 @@ What it leaves out so far:
 - A part that nothing ties to the ground stays where it is instead of falling out of the picture.
 - An edit while forces are on starts the mechanism again from where the design has it.
 
-**Open fault, 2026-12-30:** yanked about hard with the pointer (up to 900 pixels, five ways in two thirds of a second),
-the balanced arm's soft parts can blow up a moment after it is let go. The forces then turn themselves off and say so, and
-the design is as it was.
+**Yanked about, 2026-12-31:** dragged up to 900 mm back and forth in two thirds of a second and let go, the balanced arm
+lost soft parts in 7 of 12 runs. The joint solver took steps whose joints had not come together: parts were then meters
+from where they belong. It now takes the directions of its joints again while they close in, and a step whose joints do
+not hold to a ten-thousandth of a millimeter is never used: the bodies lose their speed and go on from where they are. The
+pointer pulls as if it were at most 30 mm ahead, however far it is. With both, 0 of 12 runs are lost, the fastest part
+goes 45 m/s, and in 230,400 steps the way out was never needed.
 
 ### Forces on and off
 
@@ -539,7 +560,20 @@ Each soft part runs on a thread of its own, 1.5 to 2.5 ms a frame and a finger a
 the window up was not that but: whole triangles sent for every frame, a contact check with nothing in it that
 could stop a joint, and edge lines that bent every point again. **Only this one desktop is measured.**
 
-After the design is opened its parts are measured for about 15 seconds. Until then they are drawn straight.
+A walking robot in SolidCraft, 20 moving parts and 45 soft wires, on the same desktop:
+
+| | Before | Now |
+|---|---|---|
+| A step of its walk, the wires bending along (2026-12-31) | | 4 to 5 ms |
+| With forces on, how fast it runs (1 is real time) | 0.39 | 0.98 |
+| The same with the wires stiff | 1.0 | 1.0 |
+
+The wires themselves cost 6.7 ms a frame, each on a thread of its own. What held the robot up was the joint solver,
+which went through its equations a number at a time where it could take whole rows, and one thread that worked out for every wire
+how its ends go with the robot's parts. Each wire's own thread does that now.
+
+After the design is opened its parts are measured for about 15 seconds. Until then they are drawn straight. Wires need no
+measuring.
 
 ## The test assembly: the balanced arm
 
@@ -606,8 +640,8 @@ by hand. That costs the arm no frames.
 Pull request 3 changes the motion study player, which #42498 also changes. The two need to be agreed
 first.
 
-Existing cable routes (`route.create`) already have a diameter, lengths and anchors on parts. Making
-them soft comes after 7.
+Done 2026-12-31, out of order: cable routes (`route.create`) with a diameter, a length and two anchors are made soft as
+they are (see Cables).
 
 ## Later
 

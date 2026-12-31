@@ -184,8 +184,9 @@ pub struct Soft {
     world: World, held: usize, skin: Skin,
     /// For how long it has been still, s.
     still: f32,
-    /// Whether it has been where its holds have it: until then it touches nothing.
-    there: bool,
+    /// Whether it has been where its holds have it: until then it touches nothing. And whether on its
+    /// way there it has been along the line between its ends.
+    there: bool, along: bool,
     /// What a hand has hold of and pulls to where, and whether that is news.
     hand: Option<(usize, V3)>, news: bool,
     /// What it said it would do to its holds in the step to come, and how much more it did in the last.
@@ -214,11 +215,28 @@ impl Soft {
         }
         let ends = [0, 1].map(|e| (e < holds.len()).then_some(e));
         let skin = world.add_chain(part.made.clone(), first, ends);
-        Soft { part, world, held: holds.len(), skin, still: 0.0, there: false, hand: None, news: false, said: None, more: [[0.0; 6]; 2] }
+        Soft { part, world, held: holds.len(), skin, still: 0.0, there: false, along: false, hand: None, news: false, said: None, more: [[0.0; 6]; 2] }
     }
     /// Until it is where its holds have it, it falls that way (not down): a slack part comes to bow to
     /// that side, where two are the same to it.
     pub fn bow(&mut self, way: V3) { if !self.there && way.len() > 0.0 { self.world.gravity = way.unit() * self.world.gravity.len(); } }
+    /// The middle of the end that hold `e` has, in the straight part's coordinates.
+    fn end(&self, e: usize) -> V3 {
+        let mid = &self.part.made.mid;
+        let p = if e == 0 { mid.iter().next() } else { mid.iter().last() };
+        p.map_or(V3::ZERO, |p| V3 { x: p[0] as f32, y: p[1] as f32, z: p[2] as f32 })
+    }
+    /// Where the second hold is to be first on the way to `to`: at its place, along the line between the
+    /// ends. From there it turns to how it is held. A part that comes straight back could else turn
+    /// either way round, and one of the two winds it up.
+    fn halfway(&self, to: &[Place]) -> Option<Place> {
+        let (a, b, near, far) = (to.first()?, to.get(1).filter(|_| self.held > 1)?, self.end(0), self.end(1));
+        let at = b.0.rot(far) + b.1;
+        let line = at - (a.0.rot(near) + a.1);
+        if line.len() < 1e-2 * self.part.size { return None; }
+        let q = Quat::between(a.0.rot(far - near), line).times(a.0);
+        Some((q, at - q.rot(far)))
+    }
     /// `seconds` go by, in which what holds it, and then the other parts, go to `to`. Whether it
     /// still moves.
     pub fn go(&mut self, to: &[Place], seconds: f32) -> bool {
@@ -226,12 +244,22 @@ impl Soft {
         // the others count once it is there, so until then they need no way of their own
         if !self.there { for (r, b) in self.world.rigids.iter_mut().zip(to).skip(self.held) { (r.q, r.pos) = *b; } }
         let from: Vec<Place> = self.world.rigids.iter().map(|r| (r.q, r.pos)).collect();
-        // a jump is walked: a quarter of the part's size in a sixtieth of a second at most
+        let mut aims = to.to_vec();
+        match self.halfway(to).filter(|_| !self.along) {
+            Some(h) => { aims[1] = h; self.along = !self.behind(&aims); }
+            None => self.along = true,
+        }
+        // a jump is walked: a quarter of the part's size in a sixtieth of a second at most, each hold
+        // turning about the end it has
         let most = 0.25 * self.part.size * seconds * 60.0;
-        let next: Vec<Place> = from.iter().zip(to).map(|(a, b)| {
-            let (way, turn) = ((b.1 - a.1).len(), 2.0 * b.0.times(a.0.conj()).v.len().min(1.0).asin());
-            let part = (most / way.max(1e-9)).min(0.2 * seconds * 60.0 / turn.max(1e-9)).min(1.0);
-            (a.0.blend(b.0, part), a.1.lerp(b.1, part))
+        let next: Vec<Place> = from.iter().zip(&aims).enumerate().map(|(e, (a, b))| {
+            let end = if e < self.held { self.end(e) } else { V3::ZERO };
+            let (now, then) = (a.0.rot(end) + a.1, b.0.rot(end) + b.1);
+            let (way, turn) = ((then - now).len(), 2.0 * b.0.times(a.0.conj()).v.len().min(1.0).asin());
+            let part = (most / way.max(1e-9)).min(0.2 * seconds * 60.0 / turn.max(1e-9));
+            if part >= 1.0 { return *b; }
+            let q = a.0.blend(b.0, part);
+            (q, now.lerp(then, part) - q.rot(end))
         }).collect();
         let moved = from.iter().zip(&next).any(|(a, b)| (b.1 - a.1).len() > 1e-6 * self.part.size || (b.0.times(a.0.conj())).v.len() > 1e-6);
         let moved = std::mem::take(&mut self.news) || moved;
