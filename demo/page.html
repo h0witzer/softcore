@@ -56,7 +56,7 @@ select:focus-visible{outline:2px solid var(--mark);outline-offset:1px}
 <section id="board" aria-label="Drawing" hidden><header><input id="title" aria-label="Name of the design" spellcheck="false"><select id="from" aria-label="Start from"></select><button id="load">Open</button><button id="save">Save</button><input type="file" id="file" accept=".json" hidden><button id="fold">Hide</button></header>
 <div id="tools" role="toolbar" aria-label="Tools"><button data-tool="move">Move</button><button data-tool="canvas">Canvas</button><button data-tool="batten">Batten</button><button data-tool="clamp">Clamp</button><i></i><button id="undo">Undo</button><button id="redo">Redo</button></div>
 <svg id="draw"></svg><div id="fields"></div><p id="tip"></p></section>
-<div id="hint">Drag a soft part to pull it. Drag the background to turn the view, scroll to zoom. <a href="https://github.com/h0witzer/softcore">Softcore</a>, cloth after <a href="https://github.com/zhojyu/nedo">NeDO</a> (Apache-2.0)</div>
+<div id="hint">Drag a soft part to pull it. Drag the background to turn the view, scroll to zoom. <a href="https://github.com/h0witzer/softcore">Softcore</a>, cloth after <a href="https://github.com/zhojyu/nedo">NeDO</a>. The cloth network is for <a href="https://github.com/zhojyu/nedo/issues/3">non-commercial use only</a>.</div>
 <script>
 const WASM="@@WASM@@";
 const FABRICS=["Silk","Cotton","Wool","Canvas"];
@@ -159,7 +159,7 @@ function start(i){const other=now!==i;now=i;if(i===CANVAS&&send())return arrange
  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,B[3]);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(mem.buffer,k.data(3),n),gl.STATIC_DRAW);
  gl.bindBuffer(gl.ARRAY_BUFFER,B[2]);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(mem.buffer,k.data(2),k.count(0)*3),gl.STATIC_DRAW);
  gl.bindBuffer(gl.ARRAY_BUFFER,B[5]);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(mem.buffer,k.data(4),k.count(0)*3),gl.STATIC_DRAW);held=null}
-function panel(){const s=scenes[now];$("about").textContent=s.about+(s.card&&!card?" It runs on the graphics card, and this browser offers no WebGPU.":"");document.querySelectorAll("nav button").forEach(b=>b.setAttribute("aria-pressed",+b.dataset.at===now));
+function panel(){const s=scenes[now];$("about").textContent=s.about+(s.card&&!card?" It runs on the graphics card, and this browser offers no WebGPU.":"")+(s.card?" The cloth network is for non-commercial use only.":"");document.querySelectorAll("nav button").forEach(b=>b.setAttribute("aria-pressed",+b.dataset.at===now));
  $("sliders").classList.toggle("many",now===CANVAS);$("sliders").replaceChildren(...now===CANVAS?boardPanel():s.sliders.map((q,i)=>{const l=document.createElement("label"),show=v=>q[6]?q[6](v):(+v).toFixed(q[3]<0.1?2:q[3]<1?1:0)+q[5];l.innerHTML=`<span>${q[0]}<b></b></span><input type="range" min="${q[1]}" max="${q[2]}" step="${q[3]}">`;const r=l.lastChild,b=l.querySelector("b");r.value=vals[now][i];b.textContent=show(r.value);
   r.oninput=()=>{vals[now][i]=+r.value;b.textContent=show(r.value);if(!q[7])k.set(i,+r.value)};if(q[7])r.onchange=()=>start(now);return l}))}
 function draw(){const C=camera(),nv=k.count(0),W=cv.width,H=cv.height;

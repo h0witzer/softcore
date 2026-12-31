@@ -18,3 +18,7 @@ added; each point may stray from its own way through the step rather than from w
 for what may touch is ours; parts press on cloth with points along their sharp edges too.
 
 net/cloth.net is their checkpoint of 2026-12-08, changed by training it further (net/README.md).
+
+The Apache License above covers the code, not net/cloth.net. NeDO's author asks that their published weights be
+treated as non-commercial, for research only, because of the motion data they were trained on
+(https://github.com/zhojyu/nedo/issues/3). Treat net/cloth.net, and whatever contains it, the same way.

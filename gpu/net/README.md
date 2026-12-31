@@ -1,8 +1,12 @@
 # cloth.net
 
+**For non-commercial use only.** This file was trained on from NeDO's published weights. Their author asks that those be
+treated as non-commercial, for research only, because of the motion data they were trained on:
+https://github.com/zhojyu/nedo/issues/3. The code around it is under Apache-2.0. This file is not.
+
 113,574 numbers in half precision, the same small network that NeDO uses (one layer of width 96).
 
-It started as NeDO's checkpoint of 2026-12-08 (https://github.com/zhojyu/nedo, Apache-2.0) and was trained on for
+It started as NeDO's checkpoint of 2026-12-08 (https://github.com/zhojyu/nedo) and was trained on for
 200,000 passes on small scenes of our own: sheets, wings with battens, and rubber, at 300 to 2,400 steps a second,
 with NeDO's own way of training (the energy of the step is the loss, no examples to copy). That took 40 minutes on an RTX 3090.
 

@@ -2,6 +2,7 @@
 name = "softcore-gpu"
 version = "0.1.0"
 edition = "2021"
+# the code; net/cloth.net is for non-commercial use only (NOTICE)
 license = "Apache-2.0"
 description = "Softcore's solver on the graphics card: Neural Deformable Optimizer (Zhou et al. 2026) in WGSL"
 

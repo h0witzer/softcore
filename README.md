@@ -87,7 +87,14 @@ sh demo/build.sh          # builds the page: target/softcore-demo.html (needs th
 ## License
 
 MIT or Apache-2.0, at your choice, except the folder `gpu`. That one is a new implementation of
-[NeDO](https://github.com/zhojyu/nedo) by Zhou, Zhou, Cao, Macklin and Chen, with a network trained on from theirs, and is
+[NeDO](https://github.com/zhojyu/nedo) by Zhou, Zhou, Cao, Macklin and Chen, and its code is
 under Apache-2.0 alone; see [`gpu/NOTICE`](gpu/NOTICE).
+
+**The cloth network is for non-commercial use only.** The file `gpu/net/cloth.net` was trained on from NeDO's published
+weights, and their author asks that those be treated as
+[non-commercial, for research only](https://github.com/zhojyu/nedo/issues/3), because of the motion data they
+were trained on. That also goes for whatever contains the file: the demo page, `softcore-demo.html` in the releases, and
+anything you build with the `gpu` crate. Until 31 December 2026 this page said Apache-2.0 for the network too, which was wrong.
+The hoses, boots, springs, grippers and cables don't use it, nor does the SolidCraft test build.
 
 SolidCraft is a project of its own, by [its maintainers](https://github.com/tangency-labs/solidcraft).

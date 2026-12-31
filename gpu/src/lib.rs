@@ -21,7 +21,8 @@ pub use parts::Part;
 #[cfg(feature = "wgpu")]
 pub use play::*;
 
-/// The network: NeDO's own, trained on for thin cloth, battens and rubber (gpu/net/README.md).
+/// The network: NeDO's own, trained on for thin cloth, battens and rubber. For non-commercial use only
+/// (gpu/net/README.md).
 pub const NET: &[u8] = include_bytes!("../net/cloth.net");
 
 pub type P = [f32; 3];

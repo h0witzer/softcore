@@ -319,7 +319,7 @@ code under Apache-2.0). It works like this:
   plane that neither may cross. This is geometry, whatever the network says.
 
 The network started from the authors' own and was trained further for thin fabric, battens and rubber
-(`gpu/net/README.md`).
+(`gpu/net/README.md`). Their weights are for non-commercial use only, by their author's word, so ours are too.
 
 - **Fabrics.** Silk, cotton, wool and canvas are described by what a fabric laboratory measures: weight,
   stretch, shear and bending.
@@ -682,5 +682,6 @@ they are (see Cables).
    FieldCraft. This feature needs contact to squash a finger, but it reports no pressure, stress or
    force. Is "SolidCraft shows the shape, FieldCraft gives the numbers" the right line?
 3. The cloth solver carries a small neural network, 228 KB, made by further training of a published one
-   (Apache-2.0). Is that acceptable in the app?
+   whose weights are for non-commercial use only. It can't go into the app like that. A network trained from
+   nothing on our own scenes could. Is a small network acceptable in the app then?
 4. Is **Soft** the right word in the app? "Flexible" already means a subassembly whose joints move.
