@@ -54,11 +54,11 @@ fn fasten<const N: usize>(held: &[bool], diag: &mut [M6], low: &mut [M6], rhs: &
 /// it was modeled.
 pub struct Chain {
     made: Measured,
-    x: Vec<P3>, q: Vec<Q>, v: Vec<P3>, spin: Vec<P3>,
+    x: Each<P3>, q: Each<Q>, v: Each<P3>, spin: Each<P3>,
     /// What each held end is fixed to, and where on it.
     ends: [Option<(usize, P3, Q)>; 2],
     /// Each joint's strain and load in its own axes, after the last step.
-    strain: Vec<[f64; 6]>, load: Vec<[f64; 6]>,
+    strain: Each<[f64; 6]>, load: Each<[f64; 6]>,
     /// Seconds by which a joint's force runs ahead of its stretch: the material's own loss.
     pub loss: f64,
     /// The step before the last: how far everything went in it, its speeds and strains, and its
@@ -70,7 +70,7 @@ pub struct Chain {
     /// What it did to the frame at either end in the last step, with that frame's own weight and swing.
     bore: [[f64; 6]; 2],
     /// What the pushes of the last step did to each frame: the next step's will be much the same.
-    push: Vec<[f64; 6]>,
+    push: Each<[f64; 6]>,
     /// Whether its own walls pressed on each other in the last step: they rub, which calms it.
     rubs: bool,
     /// How deep its walls have been in each other lately, in walls.
@@ -88,11 +88,11 @@ pub struct Chain {
 /// which walls they are, and how each frame's move changes that room.
 struct Close { gap: f64, after: f64, group: [u32; 3], rows: Rows, on: Option<Touch> }
 /// How moves of some frames change one length, and how far something goes along with one joint.
-type Rows = Vec<(usize, [f64; 6])>;
+type Rows = Each<(usize, [f64; 6]), 4>;
 type Answer = (usize, [[f64; 6]; 2]);
 /// How pushes move each frame, what they do to each, whether there are any, and how deep its own
 /// walls are in each other.
-type Pushed = (Vec<[f64; 6]>, Vec<[f64; 6]>, bool, Option<f64>);
+type Pushed = (Each<[f64; 6]>, Each<[f64; 6]>, bool, Option<f64>);
 /// Where a point of the skin touches a part, for friction: the point, the part, and the way out of it.
 #[derive(Clone, Copy)]
 struct Touch { point: u32, part: usize, at: P3, way: P3 }
@@ -136,9 +136,9 @@ struct Patch { points: Vec<u32>, middle: u32, wide: f64 }
 struct Beside { some: Vec<(u32, f64)>, room: f64, went: f64, spent: f64 }
 /// Where every frame goes in a step if nothing keeps it, how hard it is to move off that by its
 /// mass, how far its joints' forces run ahead of their stretch, and whether the step before the last counts.
-struct Course { x: Vec<P3>, q: Vec<Q>, per: f64, ahead: f64, two: bool }
+struct Course { x: Each<P3>, q: Each<Q>, per: f64, ahead: f64, two: bool }
 /// Each frame's stiffness, that between it and the one before it, and what moves it.
-type Equations = (Vec<M6>, Vec<M6>, Vec<[[f64; 1]; 6]>);
+type Equations = (Each<M6>, Each<M6>, Each<[[f64; 1]; 6]>);
 /// What the part does to the frames at its ends in the step to come (force and moment about each frame's
 /// middle), and by how much less for each move and turn of either, from where they would be.
 pub(crate) struct Lean { pub force: [[f64; 6]; 2], pub stiff: [[M6; 2]; 2], pub at: [(P3, Q); 2] }
@@ -146,15 +146,15 @@ pub(crate) struct Lean { pub force: [[f64; 6]; 2], pub stiff: [[M6; 2]; 2], pub 
 type Go = (P3, P3);
 /// Every joint at one moment: where, its axes and what it carries; and each frame: where, its axes.
 /// How a joint's load answers a move of its two frames is worked out where it is asked for.
-struct Carrying { joints: Vec<(P3, M3, [f64; 6])>, x: Vec<P3>, own: Vec<M3>, loads: std::cell::RefCell<Vec<Option<[M6; 2]>>> }
-struct Before { h: f64, moved: Vec<P3>, turned: Vec<P3>, v: Vec<P3>, spin: Vec<P3>, strain: Vec<[f64; 6]> }
+struct Carrying { joints: Each<(P3, M3, [f64; 6])>, x: Each<P3>, own: Each<M3>, loads: std::cell::RefCell<Each<Option<[M6; 2]>>> }
+struct Before { h: f64, moved: Each<P3>, turned: Each<P3>, v: Each<P3>, spin: Each<P3>, strain: Each<[f64; 6]> }
 impl Chain {
     /// The part where `place` puts it, its first end and (where it was measured as held) its far
     /// end each fixed to a part of the assembly.
     pub fn new(made: Measured, place: (Quat, V3), ends: [Option<usize>; 2], parts: &[Rigid]) -> Chain {
         let (q, at) = (unit(quat(place.0)), p3(place.1));
         let r = rows(q);
-        let x: Vec<P3> = made.mid.iter().map(|p| add(on(&r, *p), at)).collect();
+        let x: Each<P3> = made.mid.iter().map(|p| add(on(&r, *p), at)).collect();
         let n = x.len();
         let fix = |part: Option<usize>, i: usize| part.map(|k| { let to = back(unit(quat(parts[k].q))); (k, on(&rows(to), sub(x[i], p3(parts[k].pos))), times(to, q)) });
         let ends = [fix(ends[0], 0), if made.far_held { fix(ends[1], n - 1) } else { None }];
@@ -183,7 +183,7 @@ impl Chain {
         }
         let joined = [0, 1].map(|e| ends[e].as_ref().map(|e| e.0));
         let wide = slices.iter().map(|s| s.1).fold(made.wall, f64::max);
-        Chain { felt, slices, wide, joined, beside: vec![], bore: [[0.0; 6]; 2], push: vec![[0.0; 6]; n], rubs: false, deep: 0.0, sat, q: vec![q; n], v: vec![[0.0; 3]; n], spin: vec![[0.0; 3]; n], ends, strain: vec![[0.0; 6]; n - 1], load: vec![[0.0; 6]; n - 1], loss: made.loss, before: None, x, made }
+        Chain { felt, slices, wide, joined, beside: vec![], bore: [[0.0; 6]; 2], push: Each::all(n, [0.0; 6]), rubs: false, deep: 0.0, sat, q: Each::all(n, q), v: Each::all(n, [0.0; 3]), spin: Each::all(n, [0.0; 3]), ends, strain: Each::all(n - 1, [0.0; 6]), load: Each::all(n - 1, [0.0; 6]), loss: made.loss, before: None, x, made }
     }
     pub fn frames(&self) -> usize { self.x.len() }
     /// Forgets what is beside it: other parts can be touched now than before.
@@ -275,8 +275,8 @@ impl Chain {
     fn carrying(&self) -> Carrying {
         Carrying {
             joints: (0..self.x.len() - 1).map(|i| { let (at, r, e) = self.joint(i); (at, r, std::array::from_fn(|a| (0..6).map(|b| self.made.stiff[i][a][b] * e[b]).sum())) }).collect(),
-            x: self.x.clone(),
-            loads: vec![None; self.x.len() - 1].into(),
+            x: self.x,
+            loads: Each::all(self.x.len() - 1, None).into(),
             own: self.q.iter().map(|q| rows(*q)).collect(),
         }
     }
@@ -313,13 +313,13 @@ impl Chain {
     #[allow(clippy::too_many_arguments)]
     fn part_walls(&mut self, blocks: &Blocks, held: &[bool], parts: &[Rigid], moves: &[Go], now: &Carrying, go: &[Go], came: &[Go], gone: &[f64], d: &mut [[[f64; 1]; 6]]) -> (Vec<f64>, bool, Option<f64>) {
         let n = self.x.len();
-        let whole = |shift: &[[f64; 6]], d: &[[[f64; 1]; 6]]| -> Vec<Go> { (0..n).map(|i| { let v = |r: usize| d[i][r][0] + shift[i][r]; (add(go[i].0, [v(0), v(1), v(2)]), add(go[i].1, [v(3), v(4), v(5)])) }).collect() };
+        let whole = |shift: &[[f64; 6]], d: &[[[f64; 1]; 6]]| -> Each<Go> { (0..n).map(|i| { let v = |r: usize| d[i][r][0] + shift[i][r]; (add(go[i].0, [v(0), v(1), v(2)]), add(go[i].1, [v(3), v(4), v(5)])) }).collect() };
         // Pulled hard against something, a light turn would go far in one step without the pushes,
         // and all of it seem about to touch. With those of the last step it goes about as far as it
         // really will; if it then goes further after all, it is done again with that in mind.
-        let mut shift = vec![[0.0; 6]; n];
+        let mut shift: Each<[f64; 6]> = Each::all(n, [0.0; 6]);
         if self.push.iter().flatten().any(|v| *v != 0.0) {
-            let mut one: Vec<[[f64; 1]; 6]> = self.push.iter().zip(held).map(|(h, held)| if *held { [[0.0]; 6] } else { h.map(|v| [v]) }).collect();
+            let mut one: Each<[[f64; 1]; 6]> = self.push.iter().zip(held).map(|(h, held)| if *held { [[0.0]; 6] } else { h.map(|v| [v]) }).collect();
             blocks.solve(&mut one);
             shift = one.iter().map(|o| std::array::from_fn(|r| o[r][0])).collect();
         }
@@ -332,7 +332,7 @@ impl Chain {
                 let (j, w) = self.answer(now, &self.felt[t.point as usize], t.at, way);
                 let part = add(moves[t.part].0, cross(moves[t.part].1, sub(t.at, p3(parts[t.part].pos))));
                 let mut far = -dot(part, way);
-                let mut rows = vec![];
+                let mut rows: Rows = Each::all(0, Default::default());
                 for k in 0..2 {
                     let (i, w) = (j + k, w[k]);
                     far += dot([w[0], w[1], w[2]], came[i].0) + dot([w[3], w[4], w[5]], came[i].1);
@@ -340,7 +340,7 @@ impl Chain {
                 }
                 (rows, far)
             };
-            let (by, hold, touched, deep) = if close.is_empty() { (vec![[0.0; 6]; n], vec![[0.0; 6]; n], false, None) } else { self.push_apart(blocks, &close, &slip, &|k| parts[k].friction as f64) };
+            let (by, hold, touched, deep) = if close.is_empty() { (Each::all(n, [0.0; 6]), Each::all(n, [0.0; 6]), false, None) } else { self.push_apart(blocks, &close, &slip, &|k| parts[k].friction as f64) };
             let then = self.past(now, &whole(&by, d), parts, moves);
             if turn == 3 || then.iter().zip(&past).all(|(a, b)| *a <= b + 0.08 * self.made.wall) {
                 for i in 0..n { for r in 0..6 { d[i][r][0] += by[i][r]; } }
@@ -359,7 +359,7 @@ impl Chain {
         let mut close: Vec<Close> = vec![];
         let mut see = |gap: f64, group: [u32; 3], ways: &[(Answer, f64)], on: Option<Touch>| {
             let mut after = gap;
-            let mut rows = vec![];
+            let mut rows: Rows = Each::all(0, Default::default());
             for ((j, w), side) in ways { for k in 0..2 {
                 let (i, w) = (j + k, w[k].map(|v| v * side));
                 after += dot([w[0], w[1], w[2]], go[i].0) + dot([w[3], w[4], w[5]], go[i].1);
@@ -399,10 +399,10 @@ impl Chain {
         // an overlap is undone over a few steps, never as a blow
         let left: Vec<f64> = close.iter().map(|c| c.after + (-0.7 * wall - c.gap).max(0.0)).collect();
         // what each push does to every frame, four pushes at a time
-        let mut moves: Vec<Vec<[[f64; 4]; 6]>> = vec![];
+        let mut moves: Vec<Each<[[f64; 4]; 6]>> = vec![];
         let mut taken: Vec<usize> = vec![];
         let (mut w, mut push, mut on) = ([[0.0f64; MOST]; MOST], [0.0f64; MOST], [false; MOST]);
-        let mut shift = vec![[0.0f64; 6]; n];
+        let mut shift: Each<[f64; 6]> = Each::all(n, [0.0; 6]);
         for _ in 0..8 {
             // the deepest of each pair of walls as things stand
             let mut worst: std::collections::HashMap<[u32; 3], (f64, usize)> = Default::default();
@@ -417,8 +417,8 @@ impl Chain {
             let from = taken.len();
             taken.extend(more.iter().map(|m| m.1));
             for lot in from / 4..taken.len().div_ceil(4) {
-                let mut some = vec![[[0.0; 4]; 6]; n];
-                for c in lot * 4..taken.len().min(lot * 4 + 4) { for (i, w) in &close[taken[c]].rows { for r in 0..6 { some[*i][r][c % 4] += w[r]; } } }
+                let mut some = Each::all(n, [[0.0; 4]; 6]);
+                for c in lot * 4..taken.len().min(lot * 4 + 4) { for (i, w) in close[taken[c]].rows.iter() { for r in 0..6 { some[*i][r][c % 4] += w[r]; } } }
                 blocks.solve(&mut some);
                 if lot < moves.len() { moves[lot] = some; } else { moves.push(some); }
             }
@@ -450,7 +450,7 @@ impl Chain {
         grip.sort_by(|a, b| push[*b].total_cmp(&push[*a]).then(a.cmp(b)));
         grip.truncate(6);
         let (mut along, mut drag) = (vec![], [0.0f64; 12]);
-        let mut slid: Vec<Vec<[[f64; 4]; 6]>> = vec![];
+        let mut slid: Vec<Each<[[f64; 4]; 6]>> = vec![];
         if !grip.is_empty() {
             for c in &grip { if let Some(t) = &close[taken[*c]].on {
                 let side = cross(t.way, if t.way[0].abs() < 0.6 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] });
@@ -458,13 +458,13 @@ impl Chain {
                 for way in [side, cross(t.way, side)] { along.push(slip(t, way)); }
             } }
             for lot in along.chunks(4) {
-                let mut some = vec![[[0.0; 4]; 6]; n];
-                for (c, (rows, _)) in lot.iter().enumerate() { for (i, w) in rows { for r in 0..6 { some[*i][r][c] += w[r]; } } }
+                let mut some = Each::all(n, [[0.0; 4]; 6]);
+                for (c, (rows, _)) in lot.iter().enumerate() { for (i, w) in rows.iter() { for r in 0..6 { some[*i][r][c] += w[r]; } } }
                 blocks.solve(&mut some);
                 slid.push(some);
             }
             let g = along.len();
-            let by = |rows: &[(usize, [f64; 6])], of: &Vec<Vec<[[f64; 4]; 6]>>, c: usize| rows.iter().map(|(i, w)| (0..6).map(|r| w[r] * of[c / 4][*i][r][c % 4]).sum::<f64>()).sum::<f64>();
+            let by = |rows: &[(usize, [f64; 6])], of: &[Each<[[f64; 4]; 6]>], c: usize| rows.iter().map(|(i, w)| (0..6).map(|r| w[r] * of[c / 4][*i][r][c % 4]).sum::<f64>()).sum::<f64>();
             let each: Vec<Vec<f64>> = along.iter().map(|(rows, _)| (0..g).map(|c| by(rows, &slid, c)).collect()).collect();
             let from: Vec<f64> = along.iter().map(|(rows, s)| s + (0..m).filter(|c| push[*c] > 0.0).map(|c| by(rows, &moves, c) * push[c]).sum::<f64>()).collect();
             for _ in 0..24 { for (q, c) in grip.iter().enumerate() {
@@ -477,9 +477,9 @@ impl Chain {
             push = pushes(&w, &left, &mut on, touch * 1e-3);
             for c in 0..m { push[c] = push[c].min(most(c)); }
         }
-        let mut hold = vec![[0.0; 6]; n];
-        for c in 0..m { for (i, w) in &close[taken[c]].rows { for r in 0..6 { hold[*i][r] += w[r] * push[c]; } } }
-        for ((rows, _), f) in along.iter().zip(drag) { for (i, w) in rows { for r in 0..6 { hold[*i][r] += w[r] * f; } } }
+        let mut hold: Each<[f64; 6]> = Each::all(n, [0.0; 6]);
+        for c in 0..m { for (i, w) in close[taken[c]].rows.iter() { for r in 0..6 { hold[*i][r] += w[r] * push[c]; } } }
+        for ((rows, _), f) in along.iter().zip(drag) { for (i, w) in rows.iter() { for r in 0..6 { hold[*i][r] += w[r] * f; } } }
         for i in 0..n { for r in 0..6 { shift[i][r] = (0..m).map(|c| moves[c / 4][i][r][c % 4] * push[c]).sum::<f64>() + (0..along.len()).map(|c| slid[c / 4][i][r][c % 4] * drag[c]).sum::<f64>(); } }
         (shift, hold, push.iter().any(|p| *p > 0.0), (0..m).any(|c| push[c] > 0.0 && own(c)).then_some(deep))
     }
@@ -511,7 +511,7 @@ impl Chain {
     pub(crate) fn give(&self, v: usize) -> f64 {
         let n = self.x.len();
         let Some((j, ways)) = self.on_vertex(v) else { return 0.0 };
-        let (mut diag, mut low, mut go) = (vec![[[0.0; 6]; 6]; n], vec![[[0.0; 6]; 6]; n], vec![[[0.0; 3]; 6]; n]);
+        let (mut diag, mut low, mut go): (Each<M6>, Each<M6>, Each<[[f64; 3]; 6]>) = (Each::all(n, [[0.0; 6]; 6]), Each::all(n, [[0.0; 6]; 6]), Each::all(n, [[0.0; 3]; 6]));
         for i in 0..n - 1 { let (at, r, _) = self.joint(i); self.tie(i, &Self::ways(&self.x, i, at, &r), 1.0, &mut diag, &mut low); }
         for k in 0..2 { for a in 0..6 { for c in 0..3 { go[j + k][a][c] = ways[k][c][a]; } } }
         fasten(&self.held(), &mut diag, &mut low, &mut go);
@@ -523,7 +523,7 @@ impl Chain {
     fn course(&self, h: f64, gravity: V3, keep: f64) -> Course {
         let before = self.before.as_ref().filter(|b| (b.h - h).abs() < 1e-9 * h);
         let fall = p3(gravity);
-        let (mut x, mut q) = (self.x.clone(), self.q.clone());
+        let (mut x, mut q) = (self.x, self.q);
         for i in 0..x.len() {
             let (v, spin) = (mul(self.v[i], keep), mul(self.spin[i], keep));
             let (go, spin) = match before {
@@ -576,7 +576,7 @@ impl Chain {
     /// the course `c`.
     fn equations(&self, c: &Course, grab: Option<Hand>) -> Equations {
         let n = self.x.len();
-        let (mut diag, mut low, mut rhs) = (vec![[[0.0; 6]; 6]; n], vec![[[0.0; 6]; 6]; n], vec![[[0.0; 1]; 6]; n]);
+        let (mut diag, mut low, mut rhs) = (Each::all(n, [[0.0; 6]; 6]), Each::all(n, [[0.0; 6]; 6]), Each::all(n, [[0.0; 1]; 6]));
         for i in 0..n { let (k, f) = self.inert(c, i); (diag[i], rhs[i]) = (k, f.map(|f| [f])); }
         for i in 0..n - 1 {
             let (at, r, f) = self.pulls(c, i);
@@ -595,7 +595,7 @@ impl Chain {
         (diag, low, rhs)
     }
     /// Which frames are held.
-    fn held(&self) -> Vec<bool> { let n = self.x.len(); (0..n).map(|i| (i == 0 && self.ends[0].is_some()) || (i == n - 1 && self.ends[1].is_some())).collect() }
+    fn held(&self) -> Each<bool> { let n = self.x.len(); (0..n).map(|i| (i == 0 && self.ends[0].is_some()) || (i == n - 1 && self.ends[1].is_some())).collect() }
     /// How the part will answer its holds in the step of `h` seconds to come, were `parts` where they
     /// are now after it: everything between its ends worked out for any small move of the two, its own
     /// weight and swing with it. What holds it can then be solved with it as one, and does not get its
@@ -603,12 +603,12 @@ impl Chain {
     pub(crate) fn lean(&mut self, h: f64, gravity: V3, keep: f64, parts: &[Rigid], grab: Option<Hand>) -> Lean {
         let n = self.x.len();
         let c = self.course(h, gravity, keep);
-        let was = (std::mem::replace(&mut self.x, c.x.clone()), std::mem::replace(&mut self.q, c.q.clone()));
+        let was = (std::mem::replace(&mut self.x, c.x), std::mem::replace(&mut self.q, c.q));
         self.hold(parts);
         let (mut diag, mut low, rhs) = self.equations(&c, grab);
         let (ends, held) = ([0, n - 1], self.held());
         // the rest of the part, for a move of either end each way, and as it is
-        let mut far = vec![[[0.0; 13]; 6]; n];
+        let mut far: Each<[[f64; 13]; 6]> = Each::all(n, [[0.0; 13]; 6]);
         for i in 0..n { for a in 0..6 { far[i][a][12] = rhs[i][a][0]; } }
         for a in 0..6 { for b in 0..6 {
             if held[0] { far[1][a][b] -= low[1][a][b]; }
@@ -642,14 +642,14 @@ impl Chain {
     pub(crate) fn step(&mut self, h: f64, gravity: V3, keep: f64, parts: &[Rigid], grab: Option<Hand>) {
         let n = self.x.len();
         let start = self.carrying();
-        let was_q = self.q.clone();
+        let was_q = self.q;
         // how far each part goes in this step
         let moves: Vec<Go> = parts.iter().map(|r| { let (d, t) = r.gone(); (p3(d), p3(t)) }).collect();
         let held = self.held();
         let free = self.course(h, gravity, keep);
-        (self.x, self.q) = (free.x.clone(), free.q.clone());
+        (self.x, self.q) = (free.x, free.q);
         self.hold(parts);
-        for v in self.v.iter_mut().chain(&mut self.spin) { *v = mul(*v, keep); }
+        for v in self.v.iter_mut().chain(self.spin.iter_mut()) { *v = mul(*v, keep); }
         let (mut knocked, mut rubs, mut deep) = (false, false, 0.0);
         let mut past = vec![0.0; self.slices.len() * parts.len() + 1];
         for round in 0..2 {
@@ -658,12 +658,12 @@ impl Chain {
             let blocks = Blocks::new(&diag, &low);
             let mut most = 0.0f64;
             blocks.solve(&mut rhs);
-            let came: Vec<Go> = (0..n).map(|i| (sub(self.x[i], start.x[i]), angle(times(self.q[i], back(was_q[i]))))).collect();
+            let came: Each<Go> = (0..n).map(|i| (sub(self.x[i], start.x[i]), angle(times(self.q[i], back(was_q[i]))))).collect();
             let (then, touched, into) = if round == 0 {
                 // From where everything was: a light turn pulled hard can go further in one step
                 // than a wire is thick, and must be stopped on the side it came from.
                 self.part_walls(&blocks, &held, parts, &moves, &start, &came, &came, &past, &mut rhs)
-            } else { self.part_walls(&blocks, &held, parts, &moves, &self.carrying(), &vec![([0.0; 3], [0.0; 3]); n], &came, &past, &mut rhs) };
+            } else { self.part_walls(&blocks, &held, parts, &moves, &self.carrying(), &Each::<Go>::all(n, Default::default()), &came, &past, &mut rhs) };
             for (a, b) in past.iter_mut().zip(then) { *a += b; }
             knocked |= touched;
             rubs |= into.is_some();
@@ -684,16 +684,16 @@ impl Chain {
         let before = self.before.take().filter(|_| free.two);
         self.rubs = rubs;
         self.deep += (deep - self.deep) * 0.03;
-        let moved: Vec<P3> = (0..n).map(|i| sub(self.x[i], start.x[i])).collect();
-        let turned: Vec<P3> = (0..n).map(|i| angle(times(self.q[i], back(was_q[i])))).collect();
+        let moved: Each<P3> = (0..n).map(|i| sub(self.x[i], start.x[i])).collect();
+        let turned: Each<P3> = (0..n).map(|i| angle(times(self.q[i], back(was_q[i])))).collect();
         for (b, p) in self.beside.iter_mut().zip(&past) { b.room -= p; b.spent += p; b.went = *p; }
-        let speed = |now: &[P3], was: Option<&Vec<P3>>| -> Vec<P3> { match was {
-            Some(w) if !knocked => now.iter().zip(w).map(|(a, b)| mul(sub(mul(*a, 1.5), mul(*b, 0.5)), 1.0 / h)).collect(),
+        let speed = |now: &[P3], was: Option<&Each<P3>>| -> Each<P3> { match was {
+            Some(w) if !knocked => now.iter().zip(w.iter()).map(|(a, b)| mul(sub(mul(*a, 1.5), mul(*b, 0.5)), 1.0 / h)).collect(),
             _ => now.iter().map(|a| mul(*a, 1.0 / h)).collect(),
         } };
         let v = std::mem::replace(&mut self.v, speed(&moved, before.as_ref().map(|b| &b.moved)));
         let spin = std::mem::replace(&mut self.spin, speed(&turned, before.as_ref().map(|b| &b.turned)));
-        self.before = (!knocked).then(|| Before { h, moved, turned, v, spin, strain: self.strain.clone() });
+        self.before = (!knocked).then(|| Before { h, moved, turned, v, spin, strain: self.strain });
         for i in 0..n - 1 {
             let (_, _, e) = self.joint(i);
             self.strain[i] = e;
@@ -716,8 +716,8 @@ impl Chain {
     }
     pub(crate) fn pose(&self, out: &mut Vec<V3>) {
         // each frame's and joint's axes once, for all of their vertices
-        let own: Vec<M3> = self.q.iter().map(|q| rows(*q)).collect();
-        let mids: Vec<M3> = (1..self.q.len()).map(|i| rows(half(self.q[i - 1], self.q[i]))).collect();
+        let own: Each<M3> = self.q.iter().map(|q| rows(*q)).collect();
+        let mids: Each<M3> = (1..self.q.len()).map(|i| rows(half(self.q[i - 1], self.q[i]))).collect();
         out.extend(self.made.verts.iter().map(|(j, s, p, d)| {
             let j = *j as usize;
             let mut to = [0.0; 3];

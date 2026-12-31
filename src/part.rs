@@ -233,7 +233,7 @@ impl Soft {
             *self = Soft::among(self.part.clone(), to.first().copied().unwrap_or(from[0]), &holds[..self.held], &others);
             return true;
         }
-        self.still = if moved || fast > f64::from(0.02 * self.part.size) { 0.0 } else { self.still + seconds };
+        self.still = if moved || !self.calm() { 0.0 } else { self.still + seconds };
         true
     }
     /// What it will do to its holds in the next step of `h` seconds ([`STEP`] at most), were they at
@@ -298,6 +298,8 @@ impl Soft {
         self.world.pose(&self.skin, &mut verts);
         self.world.rigids.get(k).filter(|r| r.shape.is_some()).map_or(0.0, |r| verts.iter().map(|v| -r.distance(*v).0).fold(0.0, f32::max))
     }
+    /// Whether nothing of it goes faster than a fiftieth of its size in a second, too slow to be seen.
+    pub fn calm(&self) -> bool { self.speed() <= f64::from(0.02 * self.part.size) }
     /// How fast its fastest slice goes, m/s.
     pub fn speed(&self) -> f64 { self.world.chains[0].speed() }
     /// The bent mesh, vertex for vertex that of [`Straight::triangles`].

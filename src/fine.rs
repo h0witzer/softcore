@@ -443,7 +443,7 @@ impl Fine {
     pub fn measure(&self, pieces: usize, skin: &[(P3, P3)]) -> Measured {
         let far_held = self.end.contains(&2);
         let step = self.cubes.iter().map(|c| { let v = c.map(|i| self.along[i as usize]); v.iter().fold(0.0, |a: f64, b| a.max(*b)) - v.iter().fold(1.0, |a: f64, b| a.min(*b)) }).fold(0.0, f64::max);
-        let m = pieces.min((0.98 / step.max(1e-9)) as usize).max(1);
+        let m = pieces.min(PIECES).min((0.98 / step.max(1e-9)) as usize).max(1);
         let bins = m + 1 + usize::from(far_held);
         let bin: Vec<usize> = self.along.iter().zip(&self.end).map(|(s, e)| match e { 1 => 0, 2 => m + 1, _ => 1 + ((s * m as f64) as usize).min(m - 1) }).collect();
         // each frame's middle and inertia, and the share of the way it stands for
@@ -663,12 +663,31 @@ impl Fine {
     }
 }
 
+/// The most slices a part is cut into, and the most frames it has with its two ends.
+const PIECES: usize = 48;
+pub(crate) const FRAMES: usize = PIECES + 2;
+/// One of `T` for each frame of a part (or a few of anything), where the step is worked out: a step
+/// asks for no memory. Asking costs more than the step in a program with much in its memory, where
+/// all threads wait for the one that finds a place.
+#[derive(Clone, Copy)]
+pub(crate) struct Each<T, const N: usize = FRAMES> { of: [T; N], n: usize }
+impl<T: Copy + Default, const N: usize> Each<T, N> {
+    pub fn all(n: usize, v: T) -> Self { Each { of: [v; N], n } }
+    pub fn push(&mut self, v: T) { self.of[self.n] = v; self.n += 1; }
+}
+impl<T: Copy + Default, const N: usize> FromIterator<T> for Each<T, N> {
+    fn from_iter<I: IntoIterator<Item = T>>(some: I) -> Self { let mut e = Each::all(0, T::default()); some.into_iter().for_each(|v| e.push(v)); e }
+}
+impl<T, const N: usize> std::ops::Deref for Each<T, N> { type Target = [T]; fn deref(&self) -> &[T] { &self.of[..self.n] } }
+impl<T, const N: usize> std::ops::DerefMut for Each<T, N> { fn deref_mut(&mut self) -> &mut [T] { &mut self.of[..self.n] } }
+
 /// A chain of 6 x 6 blocks, each tied to the one before it, factored once.
-pub(crate) struct Blocks { d: Vec<M6>, l: Vec<M6> }
+pub(crate) struct Blocks { d: Each<M6>, l: Each<M6> }
 impl Blocks {
     /// `diag[i]` and `low[i]` (row i, column i - 1; `low[0]` is not read).
     pub fn new(diag: &[M6], low: &[M6]) -> Blocks {
-        let mut b = Blocks { d: Vec::with_capacity(diag.len()), l: Vec::with_capacity(diag.len()) };
+        let none = Each::all(0, M6::default());
+        let mut b = Blocks { d: none, l: none };
         for i in 0..diag.len() {
             let mut d = diag[i];
             let mut l = [[0.0; 6]; 6];
