@@ -117,8 +117,24 @@ impl Straight {
         let (lo, hi) = shown.bounds();
         Ok(Straight { made, mesh: shown, from, fine, at, size: (hi - lo).len() })
     }
+    /// A straight round wire along x, from 0 to `length` (m), held at both its ends. Nothing has to be
+    /// measured: its stiffness is known from its diameter, so it is ready at once.
+    pub fn wire(diameter: f32, length: f32, stuff: Stuff) -> Result<Straight, Cannot> {
+        if !(diameter > 0.0 && length > 0.0 && diameter.is_finite() && length.is_finite()) { return Err(Cannot::Hollow); }
+        let (sides, rings) = (16, 3 * WIRE);
+        let path: Vec<V3> = (0..=rings).map(|i| V3::X * (length * i as f32 / rings as f32)).collect();
+        let mesh = Mesh::wire(&path, 0.5 * diameter, sides);
+        let wall = 2.0 * thickness(&mesh);
+        let made = Measured::wire(f64::from(diameter), f64::from(length), [stuff.young, stuff.poisson, stuff.density], WIRE, &mesh);
+        let from = (0..mesh.tris.len() as u32).collect();
+        let at = mesh.verts.iter().enumerate().map(|(i, v)| (key(*v), i as u32)).collect();
+        let (lo, hi) = mesh.bounds();
+        Ok(Straight { made, fine: (2.5 * wall) as f32, at, size: (hi - lo).len(), mesh, from })
+    }
     /// The triangles of the shown mesh, and the one of the part's own mesh each is a piece of.
     pub fn triangles(&self) -> (&[[u32; 3]], &[u32]) { (&self.mesh.tris, &self.from) }
+    /// The shown mesh, straight.
+    pub fn mesh(&self) -> &Mesh { &self.mesh }
     /// The vertices of the shown mesh along a line drawn on the straight part (an edge of it), or
     /// nothing where the line leaves the mesh.
     pub fn line(&self, points: &[V3]) -> Option<Vec<u32>> {
@@ -149,6 +165,8 @@ impl Straight {
     pub fn cubes(&self) -> usize { self.made.cubes }
 }
 
+/// The slices of a round wire: with 48 the middle of a loop of 25 mm is within 0.1 mm of where these have it.
+const WIRE: usize = 16;
 /// Small steps in a sixtieth of a second.
 const STEPS: usize = 16;
 /// The longest a soft part is run for in one go: a stall of the application is not made up for.
@@ -198,6 +216,9 @@ impl Soft {
         let skin = world.add_chain(part.made.clone(), first, ends);
         Soft { part, world, held: holds.len(), skin, still: 0.0, there: false, hand: None, news: false, said: None, more: [[0.0; 6]; 2] }
     }
+    /// Until it is where its holds have it, it falls that way (not down): a slack part comes to bow to
+    /// that side, where two are the same to it.
+    pub fn bow(&mut self, way: V3) { if !self.there && way.len() > 0.0 { self.world.gravity = way.unit() * self.world.gravity.len(); } }
     /// `seconds` go by, in which what holds it, and then the other parts, go to `to`. Whether it
     /// still moves.
     pub fn go(&mut self, to: &[Place], seconds: f32) -> bool {
@@ -222,6 +243,7 @@ impl Soft {
         }
         if !self.there && !self.behind(to) {
             self.there = true;
+            self.world.gravity = World::new().gravity;
             for r in &mut self.world.rigids { r.collides = r.shape.is_some(); }
             self.world.chains[0].forget();
         }

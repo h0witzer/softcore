@@ -159,3 +159,28 @@ fn a_light_stiff_spring_comes_to_rest() {
         assert!(slept.is_some(), "still {} m/s after 5 s", s.speed());
     }
 }
+
+/// A round wire known by its diameter is as stiff as a beam on paper: pushed aside, pulled, and bent to an
+/// arc, where its middle lies on the arc too.
+#[test]
+fn a_wire_known_by_its_diameter_is_a_beam() {
+    use softcore::part::{Soft, Straight, Stuff};
+    let (thick, long, young, density) = (1.3e-3f32, 0.025f32, 20e6, 2000.0);
+    let part = std::sync::Arc::new(Straight::wire(thick, long, Stuff { young, poisson: 0.45, density }).unwrap());
+    let still = |to: &[(Quat, V3)]| { let mut s = Soft::new(part.clone(), to[0], 2); for _ in 0..600 { if !s.go(to, FRAME) && !s.behind(to) { break; } } s };
+    let area = PI as f64 * (thick as f64).powi(2) / 4.0;
+    let across = area * (thick as f64).powi(2) / 16.0;
+    let by = |x: f32, y: f32| still(&[(Quat::ID, V3::ZERO), (Quat::ID, v3(x, y, 0.0))]).force();
+    let aside = by(0.0, 0.1e-3).y as f64 / (12.0 * young * across * 0.1e-3 / (long as f64).powi(3));
+    let pulled = by(0.02e-3, 0.0).x as f64 / (young * area * 0.02e-3 / long as f64);
+    // bent up to an arc of a third of a turn, its far end where that arc ends
+    let a = 2.0 * PI / 3.0; let r = long / a;
+    let q = Quat::turn(V3::Y, -a);
+    let s = still(&[(Quat::ID, V3::ZERO), (q, v3(r * a.sin(), 0.0, r * (1.0 - a.cos())) - q.rot(V3::X * long))]);
+    let (mut v, mut n) = (vec![], vec![]);
+    s.shape(&mut v, &mut n);
+    // its skin is half its thickness from the arc, everywhere
+    let off = v.iter().map(|p| { let d = (p.x * p.x + (r - p.z).powi(2)).sqrt() - r; ((d * d + p.y * p.y).sqrt() - 0.5 * thick).max(0.0) }).fold(0.0, f32::max);
+    println!("pushed aside {aside:.3} of paper, pulled {pulled:.3}; bent to an arc of {:.1} mm, {:.3} mm off it at most", r * 1e3, off * 1e3);
+    assert!((aside - 1.0).abs() < 0.02 && (pulled - 1.0).abs() < 0.01 && off < 0.05e-3);
+}

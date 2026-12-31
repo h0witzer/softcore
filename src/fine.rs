@@ -175,6 +175,49 @@ pub struct Measured {
 }
 
 impl Measured {
+    /// A straight round wire along x, from 0 to `length`, held at both ends; `mesh` is its skin. What the
+    /// measurement finds for any part is known here on paper, so it is exact and there at once.
+    pub fn wire(diameter: f64, length: f64, [young, poisson, density]: [f64; 3], slices: usize, mesh: &Mesh) -> Measured {
+        let m = slices.clamp(2, PIECES);
+        let area = std::f64::consts::PI * diameter * diameter / 4.0;
+        let across = area * diameter * diameter / 16.0;
+        let shear = young / (2.0 * (1.0 + poisson));
+        let s = length / m as f64;
+        let way: Vec<f64> = std::iter::once(0.0).chain((0..m).map(|i| (i as f64 + 0.5) * s)).chain([length]).collect();
+        let last = way.len() - 1;
+        // an end's frame has the half slice beside it
+        let long = |i: usize| if i == 0 || i == last { 0.5 * s } else { s };
+        let mass: Vec<f64> = (0..=last).map(|i| density * area * long(i)).collect();
+        let inertia = (0..=last).map(|i| {
+            let (spun, over) = (2.0 * density * long(i) * across, density * long(i) * across + mass[i] * long(i) * long(i) / 12.0);
+            [[spun, 0.0, 0.0], [0.0, over, 0.0], [0.0, 0.0, over]]
+        }).collect();
+        let stiff = way.windows(2).map(|w| {
+            let l = w[1] - w[0];
+            // seen from its middle a piece's push and its turn have nothing to do with each other
+            let (side, bend) = (1.0 / (l.powi(3) / (12.0 * young * across) + l / (0.89 * shear * area)), young * across / l);
+            let d = [young * area / l, side, side, 2.0 * shear * across / l, bend, bend];
+            std::array::from_fn(|a| std::array::from_fn(|b| if a == b { d[a] } else { 0.0 }))
+        }).collect();
+        let verts = mesh.verts.iter().map(|v| {
+            let v = [v.x, v.y, v.z].map(f64::from);
+            let j = way.partition_point(|w| *w <= v[0]).clamp(1, last) - 1;
+            let l = way[j + 1] - way[j];
+            let q = ((v[0] - way[j]) / l).clamp(0.0, 1.0);
+            // between two frames it is an arc, not the blend of the two
+            let arc = l * l * (q - q * q) / (2.0 * young * across);
+            let mut d = [[0.0; L]; 3];
+            (d[1][5], d[2][4]) = (arc, -arc);
+            (j as u32, q, v, d)
+        }).collect();
+        let mut made = Measured {
+            joint: way.windows(2).map(|w| [0.5 * (w[0] + w[1]), 0.0, 0.0]).collect(), mid: way.iter().map(|x| [*x, 0.0, 0.0]).collect(),
+            mass, inertia, far_held: true, stiff, verts, facing: vec![], tris: mesh.tris.clone(), feel: vec![],
+            young, wall: 2.0 * thickness(mesh), loss: loss(young, density), rounds: 0, cubes: 0, path: length,
+        };
+        made.spread();
+        made
+    }
     fn spread(&mut self) {
         let mut skin: Vec<(P3, P3)> = self.verts.iter().map(|v| (v.2, [0.0; 3])).collect();
         for t in &self.tris {
