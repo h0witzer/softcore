@@ -21,6 +21,7 @@ input[type=checkbox]{accent-color:var(--mark);width:16px;height:16px;margin:0}
 dl{display:grid;grid-template-columns:1fr auto;gap:4px 12px;margin:12px 0;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
 dt{color:var(--soft)}dd{margin:0;font-weight:600;font-variant-numeric:tabular-nums;text-align:right}
 .row{display:flex;gap:8px}.row button{flex:1;border:1px solid var(--line);background:#fff;border-radius:4px;padding:7px;font:inherit;cursor:pointer}
+#hint a{color:inherit}
 #hint{position:fixed;left:16px;bottom:14px;color:var(--soft)}
 select,input[type=number],#title{font:inherit;color:var(--ink);background:#fff;border:1px solid var(--line);border-radius:4px;padding:5px 6px}
 select:focus-visible{outline:2px solid var(--mark);outline-offset:1px}
@@ -43,7 +44,8 @@ select:focus-visible{outline:2px solid var(--mark);outline-offset:1px}
 #fields{display:flex;flex-wrap:wrap;gap:8px 12px;padding:9px 10px 0;align-items:center;min-height:42px}#fields p{margin:0}#fields label{margin:0;display:flex;gap:5px;align-items:center}#fields input{width:68px}#fields label span{color:var(--soft)}
 #tip{margin:0;padding:6px 10px 9px;color:var(--soft)}#tip.bad{color:#b3301a}
 @media(max-width:900px){#board{top:58px;left:8px;right:8px;bottom:auto;height:46%;width:auto;max-width:none;min-width:0}}
-@media(max-width:640px){aside{top:auto;bottom:8px;left:8px;right:8px;width:auto;max-height:44%}#hint{display:none}nav{top:8px;left:8px}}
+@media(max-width:640px){aside{top:auto;bottom:8px;left:8px;right:8px;width:auto;max-height:44%}#hint a{color:inherit}
+#hint{display:none}nav{top:8px;left:8px}}
 </style></head><body>
 <canvas id="c"></canvas>
 <nav aria-label="Scene"></nav>
@@ -54,7 +56,7 @@ select:focus-visible{outline:2px solid var(--mark);outline-offset:1px}
 <section id="board" aria-label="Drawing" hidden><header><input id="title" aria-label="Name of the design" spellcheck="false"><select id="from" aria-label="Start from"></select><button id="load">Open</button><button id="save">Save</button><input type="file" id="file" accept=".json" hidden><button id="fold">Hide</button></header>
 <div id="tools" role="toolbar" aria-label="Tools"><button data-tool="move">Move</button><button data-tool="canvas">Canvas</button><button data-tool="batten">Batten</button><button data-tool="clamp">Clamp</button><i></i><button id="undo">Undo</button><button id="redo">Redo</button></div>
 <svg id="draw"></svg><div id="fields"></div><p id="tip"></p></section>
-<div id="hint">Drag a soft part to pull it. Drag the background to turn the view, scroll to zoom.</div>
+<div id="hint">Drag a soft part to pull it. Drag the background to turn the view, scroll to zoom. <a href="https://github.com/h0witzer/softcore">Softcore</a>, cloth after <a href="https://github.com/zhojyu/nedo">NeDO</a> (Apache-2.0)</div>
 <script>
 const WASM="@@WASM@@";
 const FABRICS=["Silk","Cotton","Wool","Canvas"];

@@ -1,14 +1,16 @@
 # Soft parts in SolidCraft
 
 Status: draft, 2026-12-30. Five assemblies move live inside SolidCraft, the balanced arm with its ten soft parts
-among them, on a branch that has not been pushed (`softcore-parts`). The solver is a separate crate (this repository). The owner has not been asked
-yet.
+among them, on an experimental branch of a fork
+([`softcore-parts`](https://github.com/h0witzer/solidcraft/tree/softcore-parts)). The solver is a separate crate (this
+repository). None of it is part of SolidCraft, and SolidCraft's owner has not been asked yet.
 
 ## What runs in SolidCraft now
 
 On the branch, from SolidCraft 0.78.0:
 
-- `soft.set`, `soft.clear` and `soft.list`; Make Soft and Make Stiff in a component's right-click menu.
+- `soft.set`, `soft.clear` and `soft.list`; Make Soft, Make Stiff and Stiffness in a component's right-click menu.
+  A part made stiff keeps its stiffness for when it is made soft again. One that nothing says the stiffness of asks for it.
 - The joint rule: only the joint that places a soft part counts in the assembly. Without it the shock is
   locked; with it the rod goes through its whole stroke.
 - The part is drawn bent in a pointer drag, in Drive Joints and in a playing motion study, and stays bent
@@ -66,15 +68,17 @@ It shows plausible motion. It does not calculate stress or force, and it never r
 1. **The straight body is the part.** Mass, bill of materials, drawings, measurements and STEP
    export use it. The bent shape is a picture of the part and is never saved.
 2. **Joints hold soft parts.** There is no separate tool for held faces.
-3. **A soft part never holds the mechanism.** Joints move the soft part. The soft part does not
-   push back on the joints. (See "Later" for when that changes.)
+3. **A soft part pushes back on what holds it.** Decided 2026-12-30. The first builds left this out only to keep
+   them simple. On the branch it does so while forces are on; with forces off, joints move soft parts and soft
+   parts move nothing. See "Pushing back".
 4. **Names, never positions.** The held area is the face the joint already names. Nothing is found
    by nearness, order or count.
 5. **The window never waits for the solver.** If the solver falls behind, the soft motion runs
    slower. The viewport does not.
 6. **The body's shape decides how it moves, never its history.** A part is often made by many features,
    and an imported part has none. Nobody is asked what kind of part it is.
-7. **No new mode.** Soft is a property of a component. A soft part that has settled costs nothing.
+7. **No mode for soft parts.** Soft is a property of a component. A soft part that has settled costs nothing.
+   Whether the whole mechanism runs by itself is one switch, off when a design opens (see "Forces on and off").
 
 ## Using it
 
@@ -143,7 +147,8 @@ boot over a wrist, the wrist needs its own joint inside the boot.
 Press on a soft part and drag: that part bends after the pointer. Let go, and it swings back and settles. It
 works in the same view as dragging a jointed part, with no command to start.
 
-- Its ends stay where their joints hold them. The joints do not move, because a soft part moves nothing.
+- Its ends stay where their joints hold them. With forces off the joints do not move. With forces on they do, as
+  far as the part pushes them.
 - The design stays as it is: nothing is saved and there is nothing to undo. Escape lets go.
 - **The hand is only so strong.** It gets the measure of its strength from the part: at each place, how far that
   place gives. So a thin cable and a stiff spring both come after the pointer, and neither is pulled out of shape
@@ -195,6 +200,7 @@ On the component, in one optional field:
 soft: {
   stiffness: number or expression; empty means from the material,
   placed_by: joint id, always written; empty while the part has no joint
+  stiff: true for a part made stiff again, which keeps the other two for when it is next made soft
 }
 ```
 
@@ -211,7 +217,7 @@ soft: {
 | Command | Does |
 |---|---|
 | `soft.set` | component, stiffness?, placed_by? One undo step |
-| `soft.clear` | makes the component stiff again. Warns if its joints will then lock a mechanism |
+| `soft.clear` | makes the component stiff again; it keeps its stiffness. Warns if its joints will then lock a mechanism |
 | `soft.list` | each soft part, its stiffness, held faces, and whether it is too short |
 
 Screenshots, renders and `motion.export_animation` without a window use the same solver, so agents
@@ -422,6 +428,75 @@ ball held by friction alone.
 - **Exact geometry stays exact.** The bent mesh is for display only. No operation, pick name or
   measurement is decided on it.
 
+## Pushing back
+
+Built on the branch, 2026-12-30. Springs hold the arm up, a dropped weight bobs, and the pointer pulls the
+mechanism against its springs.
+
+- **One solve.** In every step each soft part first says what it will do to its two holds: the force and moment on
+  each, and how much less for every small move and turn of either (`Soft::lean`). Its own weight and swing are in
+  that. The mechanism solves its joints with these as one, and then the soft part goes where its holds went
+  (`Soft::follow`). What it did beyond what it had said, its holds get in the next step.
+- **Why not hand the force over once a step?** That works for a heavy part and blows up for a light or stiff one. It was
+  tried first: a 20 gram mass on the shock's spring and 1 kg on a taut steel cord both flew off.
+- **The stiff side** is `crates/dynamics`, which has masses, joints, motors, springs, links and stops. It got a way
+  to run one step at a time (`Live`). A step is 1/960 of a second, for both sides.
+
+Checked against paper, one mass on a soft part:
+
+| Held up by | Mass | Result |
+|---|---|---|
+| Shock spring, 45.6 N/mm, 0.53 kg itself | 50 kg | 4.78 beats a second, paper 4.80; rests 10.84 mm down, paper 10.82 |
+| | 10 kg | 10.63 beats a second, paper 10.65 |
+| | 0.02 kg | 66.7 beats a second, paper 70.9 |
+| Taut steel cord, 3 mm, 200 mm long, 7,190 N/mm | 50 kg | 57.7 beats a second, paper 60.4; soon still, 0.0682 mm down as on paper |
+| | 0.2 kg | too quick for the step to follow: it comes to rest where it should |
+
+### In SolidCraft
+
+The shock absorber with a steel weight of about 54 kg on its rod: turned on, it drops 27.1 mm, bounces 4.30 times a
+second (paper 4.28) and comes to rest 13.57 mm down. With no damper it loses 1 mm of its 27 in 6 seconds, as steel does.
+With 600 N s/m on the slide it is at rest after a few bounces.
+
+The balanced arm with its ten soft parts hangs in its springs alone. They had to be chosen for that: 52.5 turns in each
+lower spring and 46 in the upper one. The shoulder rests at -19 degrees and the elbow at 15, modeled at -18 and 12. The
+wrist and the jaws are held by position drives. It runs in real time and takes about 4.5 cores of a 12-core desktop.
+**Only this one desktop is measured.**
+
+A step must not ask the system for memory. In a program with much in its memory all threads wait for the one that finds
+a place, and the arm ran at 0.72 of real time until a step kept its numbers on the stack. The crate is also compiled
+in one unit (`[profile.release.package.softcore]`), so that its small functions are inlined.
+
+What it leaves out so far:
+
+- A soft part pushes only on the two parts that hold it. A part it merely touches does not feel it, so friction does
+  not carry the ball yet.
+- Stiff parts do not push on each other, except by a joint's limits. A clock needs that, for its escape wheel and pallets.
+- Friction in joints, and the most a drive can push. Turning forces on says so when a joint has one.
+- A part that nothing ties to the ground stays where it is instead of falling out of the picture.
+- An edit while forces are on starts the mechanism again from where the design has it.
+
+**Open fault, 2026-12-30:** yanked about hard with the pointer (up to 900 pixels, five ways in two thirds of a second),
+the balanced arm's soft parts can blow up a moment after it is let go. The forces then turn themselves off and say so, and
+the design is as it was.
+
+### Forces on and off
+
+Decided 2026-12-30: forces can be turned on and off. A mechanism can take minutes or hours to come to rest, and a
+clock never does, so nothing may wait for it to settle.
+
+- **Off:** as today. Joints move soft parts, and the mechanism stays where it is put.
+- **On:** the mechanism runs by itself, under weight, soft parts, dampers and position drives, until forces are turned
+  off. The pointer pulls any part that can move, as a stiff spring would.
+- Forces are off when a design is opened.
+- Nothing of it is saved. Turning them off puts everything back where the design has it, with nothing to undo.
+- The command is `motion.forces`, with a button beside the motion study's. It lights up while they are on.
+- The mechanism runs on a thread of its own, so the window never waits for it. If it falls behind the clock it runs
+  slower, not in jumps, and `motion.forces` says how fast it runs.
+- Once nothing got further than a tenth of a millimeter in three seconds it stops working until something is pulled. A
+  mechanism that is balanced well may wander by less than that for good. That does not matter; what must never happen
+  is motion that builds up.
+
 ## Speed
 
 Measured on one core of the processor, for one frame. At 60 frames a second there are 16.7 ms.
@@ -483,8 +558,8 @@ A desk-lamp arm with a rubber gripper. Every soft part is modeled straight.
 One spring comes in as a STEP file, so that the arm also tests a part with no history.
 
 Stiff joints: shoulder, elbow, wrist (inside the boot), and three jaw slides linked to move together.
-The ball is joined to the gripper. In the first version friction does not carry it, because a soft
-part does not move a stiff one. The three fingers and the ball are one contact set.
+The ball is joined to the gripper. Friction does not carry it yet, because a part that a soft one only
+touches does not feel it. The three fingers and the ball are one contact set.
 
 | It passes when | 2026-12-30 |
 |---|---|
@@ -512,6 +587,7 @@ by hand. That costs the arm no frames.
 6. Choose the method from the shape.
 7. ~~A real assembly moving in SolidCraft: the shock absorber.~~ Done 2026-12-30 on a branch.
 8. ~~The balanced arm, in SolidCraft.~~ Done 2026-12-30 on the same branch.
+9. ~~Soft parts push back, with forces on and off.~~ Done 2026-12-30 on the same branch.
 
 **Then SolidCraft, one behavior in each pull request:**
 
@@ -524,6 +600,7 @@ by hand. That costs the arm no frames.
 | 4 | Stiffness for built-in materials, and a cable material | leave the softness alone in most cases |
 | 5 | Soft parts in contact sets | squash gripper fingers |
 | 6 | Pull a soft part with the mouse | |
+| 6b | A step at a time in `crates/dynamics`, then forces on and off | let springs carry a mechanism, and pull it by hand |
 | 7 | Soft surface bodies, with air | flap a wing |
 
 Pull request 3 changes the motion study player, which #42498 also changes. The two need to be agreed
@@ -534,9 +611,6 @@ them soft comes after 7.
 
 ## Later
 
-- **Soft parts that push back.** Springs hold the arm up, a dropped arm bobs, and friction carries the
-  ball. This needs the rigid-body solver (#9719) running live. The soft solver should give the force
-  at each held face from the start, inside the code only, so that this can be added without a rewrite.
 - A soft part touching another soft part. Today two springs pass through each other.
 - A long part that branches, such as a Y-shaped hose. The chain has no branches.
 - Bodies of two materials, such as rubber bonded to a steel collar.

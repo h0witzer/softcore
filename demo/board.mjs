@@ -10,7 +10,7 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id)p[m.id]?.(m.result);if(m.met
 const go=(method,params={})=>new Promise(r=>{p[++id]=r;ws.send(JSON.stringify({id,method,params}))}),ev=async x=>{const r=await go("Runtime.evaluate",{expression:x,returnByValue:true,awaitPromise:true});return r.exceptionDetails?"FAILED "+r.exceptionDetails.exception?.description:r.result?.value};
 const mouse=(type,x,y,n=1)=>go("Input.dispatchMouseEvent",{type,x,y,button:"left",buttons:type==="mouseReleased"?0:1,clickCount:n}),hover=(x,y)=>go("Input.dispatchMouseEvent",{type:"mouseMoved",x,y,button:"none",buttons:0});
 const place=async(x,y)=>ev(`(()=>{const r=svg.getBoundingClientRect(),q=px([${x},${y}]);return[r.left+q[0],r.top+q[1]]})()`);
-await go("Runtime.enable");await go("Page.enable");await go("Page.navigate",{url:"file:///"+(process.env.PAGE||"target/softcore-demo.html")});for(let i=0;i<80;i++){await wait(150);if(await ev("tick>0"))break}
+await go("Runtime.enable");await go("Page.enable");await go("Page.navigate",{url:"file:///"+(process.env.PAGE||process.cwd()+"/target/softcore-demo.html")});for(let i=0;i<80;i++){await wait(150);if(await ev("tick>0"))break}
 if(!await ev("tick>0")){console.log("THE PAGE DID NOT START:",await ev(`$("about").textContent`));ws.close();c.kill();process.exit(1)}
 for(const line of fs.readFileSync(file,"utf8").split("\n").map(l=>l.trim()).filter(l=>l&&!l.startsWith("//"))){
  const [what,...a]=line.split(" "),rest=line.slice(what.length+1);

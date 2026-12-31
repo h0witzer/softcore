@@ -1,13 +1,13 @@
 // Opens the page in Chrome, pulls a soft part with the mouse, turns "down", and takes pictures.
 import {spawn} from "child_process";import fs from "fs";
-const out="target",port=9377;
+const out=process.env.OUT||process.cwd()+"/target",port=9377;
 const c=spawn("C:/Program Files/Google/Chrome/Application/chrome.exe",["--headless=new","--remote-debugging-port="+port,"--user-data-dir="+out+"/chrome-drive","--use-angle=swiftshader","--enable-unsafe-swiftshader","--window-size=1280,760","about:blank"],{stdio:"ignore"});
 const wait=ms=>new Promise(r=>setTimeout(r,ms));let t;for(let i=0;i<40&&!t;i++){await wait(250);try{t=(await(await fetch(`http://127.0.0.1:${port}/json`)).json()).find(x=>x.type==="page")}catch{}}
 const ws=new WebSocket(t.webSocketDebuggerUrl);await new Promise(r=>ws.onopen=r);let id=0;const p={},errs=[];ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id)p[m.id]?.(m.result);if(m.method==="Runtime.exceptionThrown")errs.push(m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text)};
 const go=(method,params={})=>new Promise(r=>{p[++id]=r;ws.send(JSON.stringify({id,method,params}))}),ev=async x=>(await go("Runtime.evaluate",{expression:x,returnByValue:true})).result?.value;
 const shot=async n=>fs.writeFileSync(`${out}/${n}.png`,Buffer.from((await go("Page.captureScreenshot",{format:"png"})).data,"base64"));
 const mouse=(type,x,y)=>go("Input.dispatchMouseEvent",{type,x,y,button:"left",buttons:type==="mouseReleased"?0:1,clickCount:1});
-await go("Runtime.enable");await go("Page.enable");const url="file:///target/softcore-demo.html";
+await go("Runtime.enable");await go("Page.enable");const url="file:///"+process.cwd()+"/target/softcore-demo.html";
 const open=async h=>{await go("Page.navigate",{url:"about:blank"});await go("Page.navigate",{url:url+h});await wait(1500)};
 await open("#0,4.2,760,1,0,0");await ev("paused=false");
 // where the hose's middle is on the screen
