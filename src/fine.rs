@@ -724,35 +724,44 @@ impl<T: Copy + Default, const N: usize> FromIterator<T> for Each<T, N> {
 impl<T, const N: usize> std::ops::Deref for Each<T, N> { type Target = [T]; fn deref(&self) -> &[T] { &self.of[..self.n] } }
 impl<T, const N: usize> std::ops::DerefMut for Each<T, N> { fn deref_mut(&mut self) -> &mut [T] { &mut self.of[..self.n] } }
 
-/// A chain of 6 x 6 blocks, each tied to the one before it, factored once.
-pub(crate) struct Blocks { d: Each<M6>, l: Each<M6> }
+/// A chain of 6 x 6 blocks, each tied to the one before it, factored once. `l` is kept on its side, so
+/// that its sums run along rows, and one over the diagonal of each `d` beside it.
+#[derive(Default)]
+pub(crate) struct Blocks { d: Vec<M6>, l: Vec<M6>, over: Vec<[f64; 6]> }
 impl Blocks {
     /// `diag[i]` and `low[i]` (row i, column i - 1; `low[0]` is not read).
-    pub fn new(diag: &[M6], low: &[M6]) -> Blocks {
-        let none = Each::all(0, M6::default());
-        let mut b = Blocks { d: none, l: none };
+    pub fn new(diag: &[M6], low: &[M6]) -> Blocks { let mut b = Blocks::default(); b.factor(diag, low); b }
+    /// The same in place of what it was, for which no memory is asked.
+    pub fn factor(&mut self, diag: &[M6], low: &[M6]) {
+        let b = self;
+        (b.d.clear(), b.l.clear(), b.over.clear());
         for i in 0..diag.len() {
             let mut d = diag[i];
             let mut l = [[0.0; 6]; 6];
             if i > 0 {
                 // l = low * chol(before)^-T, d -= l l^T
-                let c = &b.d[i - 1];
-                for r in 0..6 { for k in 0..6 { let mut s = low[i][r][k]; for q in 0..k { s -= l[r][q] * c[k][q]; } l[r][k] = s / c[k][k]; } }
-                for r in 0..6 { for k in 0..=r { let mut s = 0.0; for q in 0..6 { s += l[r][q] * l[k][q]; } d[r][k] -= s; } }
+                let (c, over) = (&b.d[i - 1], &b.over[i - 1]);
+                for k in 0..6 {
+                    let mut row: [f64; 6] = std::array::from_fn(|r| low[i][r][k]);
+                    for q in 0..k { for r in 0..6 { row[r] -= l[q][r] * c[k][q]; } }
+                    l[k] = row.map(|v| v * over[k]);
+                }
+                for l in &l { for r in 0..6 { for k in 0..6 { d[r][k] -= l[r] * l[k]; } } }
             }
-            b.d.push(chol6(&d));
+            let d = chol6(&d);
+            b.over.push(std::array::from_fn(|r| 1.0 / d[r][r]));
+            b.d.push(d);
             b.l.push(l);
         }
-        b
     }
     pub fn solve<const N: usize>(&self, x: &mut [[[f64; N]; 6]]) {
         for i in 0..self.d.len() {
-            if i > 0 { let (a, b) = x.split_at_mut(i); let p = &a[i - 1]; for r in 0..6 { for q in 0..6 { let k = self.l[i][r][q]; for n in 0..N { b[0][r][n] -= k * p[q][n]; } } } }
-            for r in 0..6 { for q in 0..r { let k = self.d[i][r][q]; for n in 0..N { x[i][r][n] -= k * x[i][q][n]; } } for n in 0..N { x[i][r][n] /= self.d[i][r][r]; } }
+            if i > 0 { let (a, b) = x.split_at_mut(i); let p = &a[i - 1]; for r in 0..6 { for q in 0..6 { let k = self.l[i][q][r]; for n in 0..N { b[0][r][n] -= k * p[q][n]; } } } }
+            for r in 0..6 { for q in 0..r { let k = self.d[i][r][q]; for n in 0..N { x[i][r][n] -= k * x[i][q][n]; } } for n in 0..N { x[i][r][n] *= self.over[i][r]; } }
         }
         for i in (0..self.d.len()).rev() {
-            if i + 1 < self.d.len() { let (a, b) = x.split_at_mut(i + 1); let p = &b[0]; for r in 0..6 { for q in 0..6 { let k = self.l[i + 1][q][r]; for n in 0..N { a[i][r][n] -= k * p[q][n]; } } } }
-            for r in (0..6).rev() { for q in r + 1..6 { let k = self.d[i][q][r]; for n in 0..N { x[i][r][n] -= k * x[i][q][n]; } } for n in 0..N { x[i][r][n] /= self.d[i][r][r]; } }
+            if i + 1 < self.d.len() { let (a, b) = x.split_at_mut(i + 1); let p = &b[0]; for r in 0..6 { for q in 0..6 { let k = self.l[i + 1][r][q]; for n in 0..N { a[i][r][n] -= k * p[q][n]; } } } }
+            for r in (0..6).rev() { for q in r + 1..6 { let k = self.d[i][q][r]; for n in 0..N { x[i][r][n] -= k * x[i][q][n]; } } for n in 0..N { x[i][r][n] *= self.over[i][r]; } }
         }
     }
 }
