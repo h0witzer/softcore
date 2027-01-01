@@ -99,3 +99,30 @@ fn a_mass_on_a_taut_cord_holds() {
         assert!((free.rest / sag - 1.0).abs() < 0.01 && free.left < 0.05, "{mass} kg");
     }); });
 }
+
+/// A wire whose far end is swung about a joint goes the same way in steps twice as long: what holds it may take
+/// those where nothing but wires is soft.
+#[test]
+fn a_wire_goes_the_same_way_in_steps_twice_as_long() {
+    let part = Arc::new(Straight::wire(1.5e-3, 0.14, Stuff { young: 2e8, poisson: 0.4, density: 3500.0 }).expect("a wire"));
+    let middles = |h: f64| {
+        let mut s = Soft::new(part.clone(), (Quat::ID, V3::ZERO), 2);
+        let at = |t: f64| {
+            let (q, joint) = (Quat::turn(V3::Y, 0.45 * (1.0 - (t.min(2.0) * 7.0).cos()) as f32), v3(0.055, 0.0, -0.02));
+            [(Quat::ID, V3::ZERO), (q, joint + q.rot(v3(-0.03, 0.0, 0.0) - joint))]
+        };
+        for _ in 0..240 { s.go(&at(0.0), 1.0 / 60.0); }
+        let (mut v, mut n, per) = (vec![], vec![], (1.0 / 60.0 / h).round() as usize);
+        (1..=180 * per).filter_map(|i| {
+            let to = at(i as f64 * h);
+            s.lean(&to, h);
+            s.follow(&to, h);
+            (i % per == 0).then(|| { s.shape(&mut v, &mut n); v[v.len() / 2] })
+        }).collect::<Vec<V3>>()
+    };
+    let (short, long) = (middles(STEP), middles(2.0 * STEP));
+    let far = |a: &[V3], b: &[V3]| a.iter().zip(b).map(|(a, b)| (*a - *b).len()).fold(0.0, f32::max);
+    let (off, swings) = (far(&short, &long), far(&short, &vec![short[179]; 180]));
+    println!("{:.4} mm off at most, of {:.1} mm", off * 1e3, swings * 1e3);
+    assert!(off < 5e-5 && swings > 0.01, "{off} of {swings}");
+}

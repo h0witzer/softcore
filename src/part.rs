@@ -286,7 +286,8 @@ impl Soft {
         self.still = if moved || !self.calm() { 0.0 } else { self.still + seconds };
         true
     }
-    /// What it will do to its holds in the next step of `h` seconds ([`STEP`] at most), were they at
+    /// What it will do to its holds in the next step of `h` seconds ([`STEP`] at most, twice that if it is a
+    /// wire known by its diameter), were they at
     /// `guess` after it. Solve what holds it together with this, then say with [`Soft::follow`] where
     /// they went.
     pub fn lean(&mut self, guess: &[Place], h: f64) -> Lean {
